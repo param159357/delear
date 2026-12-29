@@ -1,11 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../core/generator.dart';
 import '../core/models.dart';
 import '../data/app.dart';
+import 'compass.dart';
+import 'length_field.dart';
 import 'results_page.dart';
+import 'theme.dart';
 
 class BriefPage extends StatefulWidget {
   const BriefPage({super.key, required this.app});
@@ -16,12 +18,11 @@ class BriefPage extends StatefulWidget {
 }
 
 class _BriefPageState extends State<BriefPage> {
-  final _width = TextEditingController(), _depth = TextEditingController();
-  final _front = TextEditingController(text: '0'), _back = TextEditingController(text: '0'), _sides = TextEditingController(text: '0');
-  late bool _metric = widget.app.store.metric;
+  final _width = LengthController(), _depth = LengthController();
+  final _front = LengthController(0), _back = LengthController(0), _sides = LengthController(0);
+  late Unit _unit = widget.app.store.unit;
   PropertyKind _kind = PropertyKind.house;
   Facing _facing = Facing.east;
-  HomeStyle _style = HomeStyle.modern;
   int _floors = 1, _beds = 2, _baths = 2;
   bool _parking = true, _pooja = false, _vastu = true, _busy = false, _left = false, _right = false;
   String? _error;
@@ -34,28 +35,11 @@ class _BriefPageState extends State<BriefPage> {
     super.dispose();
   }
 
-  double? _feet(TextEditingController c) {
-    final v = double.tryParse(c.text.trim().replaceAll(',', '.'));
-    return v == null ? null : (_metric ? v / 0.3048 : v);
-  }
-
-  void _setUnit(bool metric) {
-    if (metric == _metric) return;
-    // Convert what is already typed.
-    for (final c in [_width, _depth, _front, _back, _sides]) {
-      final feet = _feet(c);
-      if (feet == null) continue;
-      c.text = (metric ? feet * 0.3048 : feet).toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
-    }
-    setState(() => _metric = metric);
-    widget.app.store.setMetric(metric);
-  }
-
   void _limitBaths() => _baths = _baths.clamp(_floors, _beds + _floors);
 
   Future<void> _create([Brief? given]) async {
     FocusScope.of(context).unfocus();
-    final w = _feet(_width), d = _feet(_depth);
+    final w = _width.feet, d = _depth.feet;
     if (given == null && (w == null || d == null)) {
       setState(() => _error = 'Enter the width and depth of your property.');
       return;
@@ -64,8 +48,8 @@ class _BriefPageState extends State<BriefPage> {
     final brief = given ??
         Brief(
           width: w!, depth: d!, kind: _kind, floors: flat ? 1 : _floors, bedrooms: _beds, bathrooms: _baths,
-          parking: !flat && _parking, pooja: _pooja, vastu: _vastu, facing: _facing, style: _style,
-          openFront: flat ? 0 : _feet(_front) ?? 0, openBack: flat ? 0 : _feet(_back) ?? 0, openSides: flat ? 0 : _feet(_sides) ?? 0,
+          parking: !flat && _parking, pooja: _pooja, vastu: _vastu, facing: _facing,
+          openFront: flat ? 0 : _front.feet ?? 0, openBack: flat ? 0 : _back.feet ?? 0, openSides: flat ? 0 : _sides.feet ?? 0,
           sharedLeft: _left, sharedRight: _right,
         );
     setState(() {
@@ -112,16 +96,8 @@ class _BriefPageState extends State<BriefPage> {
 
   @override
   Widget build(BuildContext context) {
-    final flat = _kind == PropertyKind.flat, unit = _metric ? 'm' : 'ft';
-    Widget size(TextEditingController c, String label) => Expanded(
-          child: TextField(
-            controller: c,
-            enabled: !_busy,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: [FilteringTextInputFormatter.allow(RegExp('[0-9.,]')), LengthLimitingTextInputFormatter(7)],
-            decoration: InputDecoration(labelText: label, suffixText: unit),
-          ),
-        );
+    final flat = _kind == PropertyKind.flat;
+    Widget size(LengthController c, String label) => Expanded(child: LengthField(controller: c, label: label, unit: _unit, enabled: !_busy));
     const gap = SizedBox(width: 12, height: 12);
 
     return Scaffold(
@@ -135,18 +111,41 @@ class _BriefPageState extends State<BriefPage> {
           selected: {_kind},
           onSelectionChanged: (v) => setState(() => _kind = v.first),
         ),
-        _Heading(flat ? 'Flat size' : 'Plot size',
-            trailing: SegmentedButton<bool>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              segments: const [ButtonSegment(value: false, label: Text('Feet')), ButtonSegment(value: true, label: Text('Metres'))],
-              selected: {_metric},
-              onSelectionChanged: (v) => _setUnit(v.first),
-            )),
-        Row(children: [size(_width, flat ? 'Width' : 'Width along road'), gap, size(_depth, 'Depth')]),
+        _Heading(flat ? 'Flat size' : 'Plot size'),
+        if (_unit == Unit.ftin) ...[
+          LengthField(controller: _width, label: flat ? 'Width' : 'Width along road', unit: _unit, enabled: !_busy),
+          gap,
+          LengthField(controller: _depth, label: 'Depth', unit: _unit, enabled: !_busy),
+        ] else
+          Row(children: [size(_width, flat ? 'Width' : 'Width along road'), gap, size(_depth, 'Depth')]),
+        const SizedBox(height: 10),
+        UnitPicker(
+          unit: _unit,
+          onChanged: (u) {
+            setState(() => _unit = u);
+            widget.app.store.setUnit(u);
+          },
+        ),
+        ListenableBuilder(
+          listenable: Listenable.merge([_width, _depth]),
+          builder: (_, _) {
+            final w = _width.feet, d = _depth.feet;
+            if (w == null || d == null || w <= 0 || d <= 0) return const SizedBox();
+            final area = w * d;
+            return Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('Area: ${area.round()} sq ft, ${(area / 9).round()} gaj, ${(area * .092903).round()} m²', style: const TextStyle(fontWeight: FontWeight.w600)),
+            );
+          },
+        ),
         if (!flat) ...[
           const _Heading('Open space around the house'),
-          Row(children: [size(_front, 'Front'), gap, size(_back, 'Back'), gap, size(_sides, 'Each side')]),
+          // Feet with inches needs two boxes each, so those go below one another.
+          if (_unit == Unit.ftin)
+            for (final (c, label) in [(_front, 'Front'), (_back, 'Back'), (_sides, 'Each side')])
+              Padding(padding: const EdgeInsets.only(bottom: 10), child: LengthField(controller: c, label: label, unit: _unit, enabled: !_busy))
+          else
+            Row(children: [size(_front, 'Front'), gap, size(_back, 'Back'), gap, size(_sides, 'Each side')]),
           const Padding(padding: EdgeInsets.only(top: 6), child: Text('Local building rules often require some. Check with your authority.')),
         ],
         const _Heading('Neighbours touching your walls'),
@@ -156,10 +155,7 @@ class _BriefPageState extends State<BriefPage> {
         ]),
         Padding(padding: const EdgeInsets.only(top: 6), child: Text('Left and right as drawn, with the ${flat ? 'balcony' : 'road'} at the bottom. A shared wall gets no windows.')),
         _Heading(flat ? 'Balcony side faces' : 'Road side faces'),
-        Wrap(spacing: 8, runSpacing: 4, children: [
-          for (final f in Facing.values)
-            ChoiceChip(label: Text(f.label), selected: _facing == f, onSelected: (_) => setState(() => _facing = f)),
-        ]),
+        CompassPicker(facing: _facing, onChanged: (f) => setState(() => _facing = f)),
         const _Heading('Rooms'),
         Card(
           child: Column(children: [
@@ -181,11 +177,10 @@ class _BriefPageState extends State<BriefPage> {
                 value: _vastu, onChanged: (v) => setState(() => _vastu = v)),
           ]),
         ),
-        const _Heading('Interior style'),
-        Wrap(spacing: 8, runSpacing: 4, children: [
-          for (final s in HomeStyle.values)
-            ChoiceChip(label: Text(s.label), selected: _style == s, onSelected: (_) => setState(() => _style = s)),
-        ]),
+        const Padding(
+          padding: EdgeInsets.only(top: 14),
+          child: Text('Every layout can be seen in all four interior styles in 3D.'),
+        ),
       ]),
       bottomNavigationBar: SafeArea(
         child: Padding(
@@ -208,17 +203,13 @@ class _BriefPageState extends State<BriefPage> {
 }
 
 class _Heading extends StatelessWidget {
-  const _Heading(this.text, {this.trailing});
+  const _Heading(this.text);
   final String text;
-  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(top: 24, bottom: 10),
-        child: Row(children: [
-          Expanded(child: Text(text, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700))),
-          ?trailing,
-        ]),
+        child: Text(text, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
       );
 }
 

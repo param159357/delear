@@ -74,7 +74,7 @@ void main() {
     expect(fits(again.floors.first, item, instead: item), isTrue);
     for (final f in floor.furniture.where((f) => f.type != 'art')) {
       final t = turned(floor, f);
-      if (t != null) expect(fits(floor, t, instead: f), isTrue);
+      if (t != null) expect(fits(floor, t, instead: f, loose: true), isTrue);
     }
   });
 

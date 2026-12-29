@@ -90,46 +90,112 @@ export function featureBay(plan) {
   return [main.from, main.to];
 }
 
-/** Roof edge, terrace and the shapes that stand out from the front wall. */
+/** A balcony large enough to be a terrace stands under the open sky. */
+export const isTerrace = (r) => r.type === 'balcony' && r.w >= 8 && r.d >= 8;
+
+/** The outer edges of a group of touching rectangles. */
+function edges(rects) {
+  const out = [];
+  for (const r of rects) {
+    for (const [vertical, at, from, to, dir] of [[true, r.x, r.y, r.y + r.d, -1], [true, r.x + r.w, r.y, r.y + r.d, 1], [false, r.y, r.x, r.x + r.w, -1], [false, r.y + r.d, r.x, r.x + r.w, 1]]) {
+      let parts = [[from, to]];
+      for (const o of rects) {
+        if (o === r) continue;
+        const [lo, hi, a, b] = vertical ? [o.x, o.x + o.w, o.y, o.y + o.d] : [o.y, o.y + o.d, o.x, o.x + o.w];
+        if (dir > 0 ? !(lo <= at + 0.01 && hi > at + 0.01) : !(hi >= at - 0.01 && lo < at - 0.01)) continue;
+        parts = parts.flatMap(([s, e]) => [[s, Math.min(e, a)], [Math.max(s, b), e]].filter(([p, q]) => q - p > 0.01));
+      }
+      for (const [s, e] of parts) out.push({ vertical, at, from: s, to: e, dir });
+    }
+  }
+  return out;
+}
+
+/** The largest rectangle fully covered by [rects]. */
+function largest(rects) {
+  const xs = [...new Set(rects.flatMap((r) => [r.x, r.x + r.w]))].sort((a, b) => a - b), ys = [...new Set(rects.flatMap((r) => [r.y, r.y + r.d]))].sort((a, b) => a - b);
+  let best = { x: 0, y: 0, w: 0, d: 0 };
+  for (let i = 0; i < xs.length; i++) for (let j = i + 1; j < xs.length; j++) for (let p = 0; p < ys.length; p++) for (let q = p + 1; q < ys.length; q++) {
+    const [w, d] = [xs[j] - xs[i], ys[q] - ys[p]];
+    if (w * d <= best.w * best.d) continue;
+    const full = rects.reduce((s, r) => s + Math.max(0, Math.min(r.x + r.w, xs[j]) - Math.max(r.x, xs[i])) * Math.max(0, Math.min(r.y + r.d, ys[q]) - Math.max(r.y, ys[p])), 0);
+    if (full > w * d - 0.1) best = { x: xs[i], y: ys[p], w, d };
+  }
+  return best;
+}
+
+/** Roofs over every room that has nothing above it. */
 export function buildTop(k, plan) {
-  const b = plan.building, n = plan.floors.length, y = n * 10, front = b.y + b.d;
-  const cx = b.x + b.w / 2, cz = b.y + b.d / 2, shared = plan.shared ?? [false, false];
-  k.at(0, 0, 0).box('concrete', cx, y - 0.5, cz, b.w + 0.7, 0.55, b.d + 0.7);
+  const b = plan.building, n = plan.floors.length, front = b.y + b.d;
+  k.at(0, 0, 0);
+  plan.floors.forEach((f, i) => {
+    const above = plan.floors[i + 1]?.rooms ?? [];
+    const bare = f.rooms.filter((r) => !isTerrace(r) && !above.some((o) => o.x < r.x + r.w - 0.1 && o.x + o.w > r.x + 0.1 && o.y < r.y + r.d - 0.1 && o.y + o.d > r.y + 0.1));
+    if (bare.length) roof(k, plan, bare, (i + 1) * 10, i === n - 1);
+  });
+  only(k, ['traditional'], () => {
+    // A tiled skirt between storeys, where the front wall carries on up.
+    for (let f = 1; f < n; f++) for (const r of plan.floors[f].rooms) {
+      if (Math.abs(r.y + r.d - front) > 0.1) continue;
+      const h = f * 10 + 0.1, x0 = r.x - 0.3, x1 = r.x + r.w + 0.3;
+      panel(k, 'roofTiles', [x0, h - 0.9, front + 1.8], [x1, h - 0.9, front + 1.8], [x1, h, front + 0.2], [x0, h, front + 0.2]);
+      k.box('wood', (x0 + x1) / 2, h - 1.15, front + 1.75, x1 - x0, 0.26, 0.14);
+    }
+  });
+  if (n > 1) frameUpper(k, plan, front, n * 10);
+}
+
+function roof(k, plan, rects, y, top) {
+  const main = largest(rects), rim = edges(rects), b = plan.building, front = b.y + b.d, shared = plan.shared ?? [false, false];
+  const slab = (mat, y0, grow, h) => {
+    for (const r of rects) k.box(mat, r.x + r.w / 2, y0, r.y + r.d / 2, r.w + 2 * grow, h, r.d + 2 * grow);
+  };
   const ring = (mat, y0, grow, h, t) => {
-    for (const s of [-1, 1]) {
-      k.box(mat, cx, y0, cz + s * (b.d / 2 + grow - t / 2), b.w + 2 * grow, h, t);
-      k.box(mat, cx + s * (b.w / 2 + grow - t / 2), y0, cz, t, h, b.d + 2 * grow - 2 * t);
+    for (const e of rim) {
+      const at = e.at + e.dir * (grow - t / 2), mid = (e.from + e.to) / 2, len = e.to - e.from + 2 * grow;
+      if (e.vertical) k.box(mat, at, y0, mid, t, h, Math.max(0.1, len - 2 * t));
+      else k.box(mat, mid, y0, at, len, h, t);
     }
   };
-  const tank = () => k.cyl('dark', b.x + b.w * 0.3, y, b.y + b.d * 0.18, 1.8, 3.2, 1.8, 28).cyl('dark', b.x + b.w * 0.3, y + 3.2, b.y + b.d * 0.18, 1.8, 0.5, 0.7, 28);
+  const tx = main.x + main.w * 0.3, tz = main.y + main.d * 0.18, big = top && main.w > 8 && main.d > 8;
+  const tank = () => big && k.cyl('dark', tx, y, tz, 1.8, 3.2, 1.8, 28).cyl('dark', tx, y + 3.2, tz, 1.8, 0.5, 0.7, 28);
+  slab('concrete', y - 0.5, 0.35, 0.55);
 
   only(k, ['modern'], () => {
-    k.box('outside', cx, y - 0.5, cz, b.w + 3, 0.7, b.d + 3);
+    slab('outside', y - 0.5, top ? 1.5 : 0.35, 0.7);
     ring('outside', y, 0.3, 2.2, 0.5);
     ring('dark', y + 2.2, 0.36, 0.14, 0.62);
-    k.box('lamp', cx, y - 0.56, front + 0.62, b.w, 0.06, 0.12);
+    if (top) for (const e of rim) if (!e.vertical && Math.abs(e.at - front) < 0.1) k.box('lamp', (e.from + e.to) / 2, y - 0.56, front + 0.62, e.to - e.from, 0.06, 0.12);
     tank();
   });
   only(k, ['minimal'], () => {
-    k.box('outside', cx, y - 0.5, cz, b.w + 3, 0.5, b.d + 3).box('outside2', cx, y - 0.55, cz, b.w + 2.8, 0.05, b.d + 2.8);
+    slab('outside', y - 0.5, top ? 1.5 : 0.35, 0.5);
+    slab('outside2', y - 0.55, top ? 1.4 : 0.3, 0.05);
     ring('outside', y, 0.1, 1.4, 0.4);
     ring('metal', y + 2.6, 0, 0.1, 0.1);
-    for (let i = 0; i <= 6; i++) for (const z of [b.y, front]) k.box('metal', b.x + (b.w * i) / 6, y + 1.4, z, 0.08, 1.2, 0.08);
+    for (const e of rim) for (let i = 0, c = Math.max(1, Math.round((e.to - e.from) / 5)); i <= c; i++) {
+      const s = e.from + ((e.to - e.from) * i) / c;
+      k.box('metal', e.vertical ? e.at : s, y + 1.4, e.vertical ? s : e.at, 0.08, 1.2, 0.08);
+    }
     tank();
   });
   only(k, ['luxury'], () => {
     ring('outside', y, 0.3, 3, 0.5);
     for (const [at, grow, h] of [[-0.75, 0.55, 0.25], [-0.5, 0.95, 0.4], [3, 0.5, 0.2], [3.2, 0.7, 0.18]]) ring('counter', y + at, grow, h, grow + 0.4);
     ring('lamp', y - 0.85, 0.56, 0.1, 0.12);
-    for (let f = 1; f < n; f++) ring('counter', f * 10 - 0.6, 0.65, 0.5, 0.65);
     tank();
   });
   only(k, ['traditional'], () => {
-    // A hipped clay-tile roof with deep eaves.
-    const over = 2.2, x0 = b.x - (shared[0] ? 0.3 : over), x1 = b.x + b.w + (shared[1] ? 0.3 : over), z0 = b.y - over, z1 = front + over;
-    const half = Math.min(x1 - x0, z1 - z0) / 2, e = y - 0.35, top = e + half * 0.46;
+    if (!top || main.w < 8 || main.d < 8) {
+      ring('outside', y, 0.3, 2, 0.5);
+      return;
+    }
+    if (rects.some((r) => r.x < main.x || r.y < main.y || r.x + r.w > main.x + main.w || r.y + r.d > main.y + main.d)) ring('outside', y, 0.3, 1, 0.5);
+    // A hipped clay-tile roof with deep eaves over the main block.
+    const over = 2.2, x0 = main.x - (shared[0] ? 0.3 : over), x1 = main.x + main.w + (shared[1] ? 0.3 : over), z0 = main.y - over, z1 = main.y + main.d + over;
+    const half = Math.min(x1 - x0, z1 - z0) / 2, e = y - 0.35, high = e + half * 0.46;
     const wide = x1 - x0 > z1 - z0, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
-    const p = wide ? [x0 + half, top, mz] : [mx, top, z0 + half], q = wide ? [x1 - half, top, mz] : [mx, top, z1 - half];
+    const p = wide ? [x0 + half, high, mz] : [mx, high, z0 + half], q = wide ? [x1 - half, high, mz] : [mx, high, z1 - half];
     const [NW, NE, SE, SW] = [[x0, e, z0], [x1, e, z0], [x1, e, z1], [x0, e, z1]];
     if (wide) {
       panel(k, 'roofTiles', SW, SE, q, p), panel(k, 'roofTiles', NE, NW, p, q);
@@ -143,22 +209,14 @@ export function buildTop(k, plan) {
     k.box('ceiling', mx, e - 0.12, mz, x1 - x0 - 0.1, 0.1, z1 - z0 - 0.1);
     for (const z of [z0, z1]) k.box('wood', mx, e - 0.4, z, x1 - x0, 0.45, 0.14);
     for (const x of [x0, x1]) k.box('wood', x, e - 0.4, mz, 0.14, 0.45, z1 - z0);
-    // A tiled skirt between storeys.
-    for (let f = 1; f < n; f++) {
-      const h = f * 10 + 0.1, bx0 = b.x - 0.3, bx1 = b.x + b.w + 0.3;
-      panel(k, 'roofTiles', [bx0, h - 0.9, front + 1.8], [bx1, h - 0.9, front + 1.8], [bx1, h, front + 0.2], [bx0, h, front + 0.2]);
-      k.box('wood', cx, h - 1.15, front + 1.75, b.w + 0.6, 0.26, 0.14);
-    }
   });
-
-  if (n > 1) frameUpper(k, plan, front, y);
 }
 
 /** Wraps the most open upper bay in a projecting frame, with a screen beside the balcony. */
 function frameUpper(k, plan, front, y) {
   const b = plan.building, rooms = plan.floors[1].rooms.filter((r) => Math.abs(r.y + r.d - front) < 0.1);
   const bay = rooms.find((r) => r.type === 'balcony') ?? rooms.sort((p, q) => q.w - p.w)[0];
-  if (!bay) return;
+  if (!bay || isTerrace(bay)) return;
   const x0 = Math.max(bay.x, b.x), x1 = Math.min(bay.x + bay.w, b.x + b.w), mid = (x0 + x1) / 2, w = x1 - x0, lo = 9.3, hi = y - 0.5, open = bay.type === 'balcony';
   const frame = (mat, t, deep) => {
     for (const x of [x0 - t / 2 + 0.2, x1 + t / 2 - 0.2]) k.box(mat, x, lo, front + deep / 2, t, hi - lo, deep);

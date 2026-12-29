@@ -96,17 +96,10 @@ async function sky() {
   await pack('sky', { hdr: b64(await readFile(hdr)), jpg: b64(await sharp(jpg, { limitInputPixels: false }).resize(4096, 2048).webp({ quality: 80 }).toBuffer()) });
 }
 
-/** A cut-out picture of a full tree, whose model is far too heavy for a phone. */
-async function tree() {
-  const file = await get('https://cdn.polyhaven.com/asset_img/primary/jacaranda_tree.png?height=1024', 'jacaranda_tree/render.png');
-  const { data, info } = await sharp(file).trim().resize({ height: 1024 }).webp({ quality: 85 }).toBuffer({ resolveWithObject: true });
-  await pack('tree', { image: b64(data), ratio: info.width / info.height });
-}
-
 await mkdir(OUT, { recursive: true });
 // Names given on the command line limit what is rebuilt.
 const only = process.argv.slice(2), wanted = ([name]) => !only.length || only.includes(name);
-const jobs = [...Object.entries(MODELS).filter(wanted).map((e) => () => model(...e)), ...Object.entries(TEXTURES).filter(wanted).map((e) => () => texture(...e)), ...(only.length ? [] : [sky, tree])];
+const jobs = [...Object.entries(MODELS).filter(wanted).map((e) => () => model(...e)), ...Object.entries(TEXTURES).filter(wanted).map((e) => () => texture(...e)), ...(only.length ? [] : [sky])];
 const failed = [];
 await Promise.all(Array.from({ length: 5 }, async () => {
   for (let j; (j = jobs.shift()); ) await j().catch((e) => failed.push(String(e)));

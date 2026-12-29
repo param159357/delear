@@ -4,10 +4,9 @@ library;
 
 import 'dart:math' as math;
 
+import 'design.dart';
 import 'furnish.dart';
-import 'generator.dart';
 import 'models.dart';
-import 'walls.dart';
 
 /// A straight run of inner wall that can slide, with the rooms on both sides.
 class WallGrip {
@@ -68,13 +67,13 @@ double _least(Room r, bool across) {
   return switch (r.type) {
     RoomType.living => 9,
     RoomType.bedroom => 8.5,
-    RoomType.lounge => 8,
+    RoomType.lounge || RoomType.dining => 8,
     RoomType.kitchen || RoomType.study => 6,
     // Room for a car one way or the other.
     RoomType.parking => other >= 14 ? 8.5 : 14,
     RoomType.bath => 4,
     RoomType.dressing || RoomType.pooja => 3.5,
-    RoomType.passage || RoomType.balcony || RoomType.store || RoomType.stair => 3,
+    RoomType.sitout || RoomType.utility || RoomType.passage || RoomType.balcony || RoomType.store || RoomType.stair => 3,
   };
 }
 
@@ -84,44 +83,33 @@ HomePlan? moveWall(HomePlan plan, int level, WallGrip g, double at) {
   if (to < g.min || to > g.max) return null;
   if (to == g.at) return plan;
   final old = plan.floors[level], by = to - g.at;
-  final floor = FloorPlan(level, [
+  final rooms = [
     for (final r in old.rooms)
       if (g.before.contains(r.id))
-        Room(r.id, r.type, r.x, r.y, r.w + (g.vertical ? by : 0), r.d + (g.vertical ? 0 : by), owner: r.owner, name: r.name)
+        g.vertical ? r.at(r.x, r.y, r.w + by, r.d) : r.at(r.x, r.y, r.w, r.d + by)
       else if (g.after.contains(r.id))
-        Room(r.id, r.type, r.x + (g.vertical ? by : 0), r.y + (g.vertical ? 0 : by), r.w - (g.vertical ? by : 0), r.d - (g.vertical ? 0 : by),
-            owner: r.owner, name: r.name)
+        g.vertical ? r.at(r.x + by, r.y, r.w - by, r.d) : r.at(r.x, r.y + by, r.w, r.d - by)
       else
         r,
-  ]);
-  buildWalls(floor, plan.brief);
-  if (!allReachable(floor)) return null;
-
-  // Rooms that kept their shape and doors keep their furniture as arranged.
-  final changed = {for (final r in floor.rooms) if (_outline(old, r.id) != _outline(floor, r.id)) r.id};
-  for (final f in old.furniture) {
-    final room = roomAt(old, f.x, f.y);
-    if (room != null && !changed.contains(room.id)) floor.furniture.add(f);
+  ];
+  // Where a gap lies behind the wall, another room may stand beyond it.
+  for (final r in rooms) {
+    if (rooms.any((o) => o != r && math.min(o.right, r.right) - math.max(o.x, r.x) > .02 && math.min(o.front, r.front) - math.max(o.y, r.y) > .02)) return null;
   }
-  furnish(floor, only: changed);
-  final next = plan.withFloor(floor);
-  return next.withFloor(floor, score: rescore(next));
-}
-
-String _outline(FloorPlan f, String id) {
-  final r = f.room(id)!;
-  final gaps = [
-    for (final w in f.walls)
-      if (w.a == id || w.b == id)
-        for (final o in w.openings) '${w.vertical},${w.at},${w.from + o.from},${w.from + o.to}',
-  ]..sort();
-  return '${r.x},${r.y},${r.w},${r.d}|${gaps.join(';')}';
+  final next = withRooms(plan, level, rooms);
+  return allReachable(next.floors[level]) || !allReachable(old) ? next : null;
 }
 
 /// Whether every room can still be walked to.
 bool allReachable(FloorPlan f) {
-  final live = f.rooms.where((r) => r.type == RoomType.living || r.type == RoomType.lounge).firstOrNull;
-  if (live == null) return true;
+  final reached = reachable(f);
+  return f.rooms.every((r) => r.type == RoomType.parking || r.type == RoomType.sitout || reached.contains(r.id));
+}
+
+/// The rooms one can walk to from the living room, or from the main room of the floor.
+Set<String> reachable(FloorPlan f) {
+  final live = f.heart ?? f.rooms.where((r) => !r.type.openAir).firstOrNull;
+  if (live == null) return const {};
   final reached = {live.id}, queue = [live.id];
   while (queue.isNotEmpty) {
     final at = queue.removeLast(), room = f.room(at)!;
@@ -135,7 +123,7 @@ bool allReachable(FloorPlan f) {
       }
     }
   }
-  return f.rooms.every((r) => r.type == RoomType.parking || reached.contains(r.id));
+  return reached;
 }
 
 bool _touch(Room a, Room b) {
@@ -145,7 +133,7 @@ bool _touch(Room a, Room b) {
 
 HomePlan _withFurniture(HomePlan plan, int level, List<Furniture> items, [Furniture? added]) {
   final old = plan.floors[level];
-  final floor = FloorPlan(level, old.rooms)
+  final floor = FloorPlan(level, old.rooms, rules: old.rules)
     ..walls.addAll(old.walls)
     ..furniture.addAll(items);
   if (added != null) clearPictures(floor, added);
@@ -158,7 +146,7 @@ HomePlan removeFurniture(HomePlan plan, int level, Furniture f) =>
 /// Swaps [f] for [to], which is the same item in a new place.
 HomePlan? placeFurniture(HomePlan plan, int level, Furniture f, Furniture to) {
   final floor = plan.floors[level];
-  if (!fits(floor, to, instead: f)) return null;
+  if (!fits(floor, to, instead: f, loose: true)) return null;
   return _withFurniture(plan, level, [for (final o in floor.furniture) identical(o, f) ? to : o], to);
 }
 
@@ -182,7 +170,7 @@ Furniture? turned(FloorPlan floor, Furniture f) {
       for (var i = 0; i < 8; i++) {
         final a = i * math.pi / 4;
         final to = snap(floor, f.moved(f.x + reach * math.cos(a), f.y + reach * math.sin(a), (f.turn + q) % 4));
-        if (fits(floor, to, instead: f)) return to;
+        if (fits(floor, to, instead: f, loose: true)) return to;
         if (reach == 0) break;
       }
     }
@@ -197,11 +185,48 @@ const catalogue = <(String label, String type, double w, double d)>[
   ('Double bed', 'bed', 6, 6.8), ('Single bed', 'bed', 3.5, 6.4), ('Side table', 'nightstand', 1.4, 1.3),
   ('Wardrobe, large', 'wardrobe', 6, 2), ('Wardrobe, small', 'wardrobe', 3, 2), ('Desk', 'desk', 3.6, 1.8),
   ('Bookshelf', 'bookshelf', 4, 1.1), ('Cabinet', 'cabinet', 3.5, 1.6), ('Fridge', 'fridge', 2.5, 2.3),
-  ('Mandir', 'mandir', 2, 1.2), ('Plant', 'plant', 1.4, 1.4),
+  ('Mandir', 'mandir', 2, 1.2), ('Plant', 'plant', 1.4, 1.4), ('Kitchen counter', 'counter', 7, 2), ('Washing machine', 'washer', 2, 2),
+  ('Sink', 'sink', 2, 1.7), ('Bench', 'bench', 4, 1.5), ('Toilet', 'wc', 1.6, 2.2), ('Wash basin', 'basin', 2, 1.5),
+  ('Shower', 'shower', 3, 3), ('Picture', 'art', 2.5, .12), ('Car', 'car', 5.8, 13),
 ];
 
-/// Adds an item near [x],[y]'s room. Null when it does not fit there.
-(HomePlan, Furniture)? addFurniture(HomePlan plan, int level, Room room, String type, double w, double d) {
-  final floor = plan.floors[level], f = findPlace(floor, room, type, w, d);
-  return f == null ? null : (_withFurniture(plan, level, [...floor.furniture, f], f), f);
+/// Adds an item to a room, at [at] when it is free there. Null when the room is full.
+(HomePlan, Furniture)? addFurniture(HomePlan plan, int level, Room room, String type, double w, double d, {(double, double)? at, String? photo, double? h, String? color}) {
+  final floor = plan.floors[level];
+  Furniture dress(Furniture f) => Furniture(type, f.x, f.y, w, d, f.turn, photo: photo, h: h, color: color);
+  Furniture? f;
+  if (type == 'art') {
+    f = _hang(floor, room, w);
+  } else {
+    if (at case (final x, final y)) {
+      for (final t in const [0, 1]) {
+        final here = snap(floor, Furniture(type, x, y, w, d, t));
+        if (fits(floor, here, loose: true)) {
+          f = here;
+          break;
+        }
+      }
+    }
+    f ??= findPlace(floor, room, type, w, d);
+  }
+  if (f == null) return null;
+  final item = dress(f);
+  return (_withFurniture(plan, level, [...floor.furniture, item], item), item);
 }
+
+/// A free stretch of wall for a picture.
+Furniture? _hang(FloorPlan floor, Room r, double w) {
+  for (var s = 0.0; s < math.max(r.w, r.d); s += .5) {
+    for (final f in [
+      if (s < r.w) ...[Furniture('art', r.x + s, r.y + .3, w, .12, 0), Furniture('art', r.x + s, r.front - .3, w, .12, 2)],
+      if (s < r.d) ...[Furniture('art', r.x + .3, r.y + s, w, .12, 1), Furniture('art', r.right - .3, r.y + s, w, .12, 3)],
+    ]) {
+      if (onWall(floor, f) && !floor.furniture.any((o) => (o.x - f.x).abs() < (o.spanX + f.spanX) / 2 + .2 && (o.y - f.y).abs() < (o.spanY + f.spanY) / 2 + .2)) return f;
+    }
+  }
+  return null;
+}
+
+/// Swaps an item for one that differs only in looks or size.
+HomePlan? changeFurniture(HomePlan plan, int level, Furniture f, Furniture to) =>
+    f.type == 'art' || to.w <= f.w && to.d <= f.d ? _withFurniture(plan, level, [for (final o in plan.floors[level].furniture) identical(o, f) ? to : o]) : placeFurniture(plan, level, f, to);

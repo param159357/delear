@@ -22,9 +22,30 @@ Room? roomAt(FloorPlan floor, double x, double y) =>
     floor.rooms.where((r) => x > r.x && x < r.right && y > r.y && y < r.front).firstOrNull;
 
 /// Whether an item stands inside one room, clear of doors and other furniture.
-bool fits(FloorPlan floor, Furniture f, {Furniture? instead}) {
+///
+/// [loose] is for things placed by hand: they may stand in open edges between
+/// rooms and near doors, as long as the way through stays free.
+bool fits(FloorPlan floor, Furniture f, {Furniture? instead, bool loose = false}) {
+  if (loose) return _fitsLoosely(floor, f, instead);
   final room = roomAt(floor, f.x, f.y);
   return room != null && _Placer._around(floor, room, instead)._free(_Placer._rect(f));
+}
+
+bool _fitsLoosely(FloorPlan floor, Furniture f, Furniture? instead) {
+  final b = _Placer._rect(f);
+  for (final (x, y) in [(f.x, f.y), (b.x0 + .01, b.y0 + .01), (b.x1 - .01, b.y0 + .01), (b.x0 + .01, b.y1 - .01), (b.x1 - .01, b.y1 - .01)]) {
+    final r = floor.rooms.where((r) => x >= r.x && x <= r.right && y >= r.y && y <= r.front).firstOrNull;
+    if (r == null || r.type == RoomType.stair) return false;
+  }
+  for (final w in floor.walls) {
+    final t = w.kind == WallKind.rail ? .1 : .24;
+    if (b.hits(w.vertical ? _Box(w.at - t, w.from, w.at + t, w.to) : _Box(w.from, w.at - t, w.to, w.at + t))) return false;
+    for (final o in w.openings.where((o) => o.walkable)) {
+      final s = w.from + o.from + .2, e = w.from + o.to - .2;
+      if (b.hits(w.vertical ? _Box(w.at - 1.2, s, w.at + 1.2, e) : _Box(s, w.at - 1.2, e, w.at + 1.2))) return false;
+    }
+  }
+  return f.type == 'art' || !floor.furniture.any((o) => !identical(o, instead) && o.type != 'art' && b.hits(_Placer._rect(o)));
 }
 
 /// The best free place for a new item in a room, or null when it is full.
@@ -58,7 +79,7 @@ class _Placer {
         final s = w.from + o.from, e = w.from + o.to;
         final side = w.vertical ? (w.at == r.x ? 1 : 3) : (w.at == r.y ? 0 : 2);
         if (o.walkable) {
-          const deep = 2.6;
+          final deep = r.type == RoomType.kitchen || r.type == RoomType.utility ? 1.9 : 2.6;
           blocked.add(w.vertical ? _Box(w.at - deep, s, w.at + deep, e) : _Box(s, w.at - deep, e, w.at + deep));
         } else {
           windows.add((side, s, e));
@@ -217,7 +238,7 @@ class _Placer {
         final sofa = early ?? (facing == null ? null : wall('sofa', r.area > 150 ? 7 : 5.5, 3, turn: facing) ?? wall('sofa', 5, 2.8, turn: facing)) ??
             wall('sofa', 5.5, 3) ?? wall('sofa', 5, 2.8) ?? wall('sofa', 4, 2.6);
         if (sofa != null) before(sofa, 'coffee', 3.4, 1.9, 1.2);
-        if (r.type == RoomType.living && r.area >= 200) {
+        if (r.type == RoomType.living && r.area >= 200 && floor.ofType(RoomType.dining) == null) {
           _dining();
         }
         wall('armchair', 2.6, 2.6, corner: true);
@@ -230,9 +251,19 @@ class _Placer {
         wall('wardrobe', big ? 6 : 4.5, 2, corner: true, tall: true) ?? wall('wardrobe', 3, 2, corner: true, tall: true);
         if (r.area >= 130) wall('desk', 3.6, 1.8, corner: true, keep: 1.8);
         if (r.area >= 150) wall('plant', 1.3, 1.3, corner: true);
+      case RoomType.dining:
+        _dining();
+        wall('cabinet', 3.5, 1.6, corner: true, tall: true);
+        wall('plant', 1.3, 1.3, corner: true);
+      case RoomType.utility:
+        wall('washer', 2.1, 2.1, corner: true);
+        wall('sink', 2, 1.6, corner: true);
+      case RoomType.sitout:
+        wall('bench', 4, 1.5) ?? wall('bench', 3, 1.5);
+        wall('plant', 1.3, 1.3, corner: true);
       case RoomType.kitchen:
         final long = math.max(inner.x1 - inner.x0, inner.y1 - inner.y0);
-        for (var w = math.min(long, 11.0); w >= 4; w -= 1) {
+        for (var w = math.min(long, 11.0); w >= 3; w -= .5) {
           if (wall('counter', w, 2, front: 3) != null) break;
         }
         wall('fridge', 2.5, 2.3, corner: true, tall: true);
@@ -253,28 +284,32 @@ class _Placer {
         wall('bookshelf', 3, 1.1, tall: true) ?? wall('bookshelf', 2, 1.1, tall: true);
       case RoomType.parking:
         final alongY = r.d >= r.w;
-        put(alongY ? Furniture('car', r.cx, r.cy, 5.8, 13, 0) : Furniture('car', r.cx, r.cy, 5.8, 13, 1));
+        if (math.max(r.w, r.d) >= 13.5 && math.min(r.w, r.d) >= 7.5) {
+          floor.furniture.add(alongY ? Furniture('car', r.cx, r.cy, 5.8, 13, 0) : Furniture('car', r.cx, r.cy, 5.8, 13, 1));
+        }
       case RoomType.balcony:
         wall('plant', 1.3, 1.3, corner: true);
         wall('plant', 1.3, 1.3, corner: true);
       case RoomType.passage || RoomType.stair:
         break;
     }
-    if (r.type.habitable && r.type != RoomType.kitchen) pictures();
+    if ((r.type.habitable && r.type != RoomType.kitchen) || r.type == RoomType.dining) pictures();
   }
 
   /// The free spot nearest a corner that leaves space to pull chairs out.
   void _dining() {
-    for (final (w, d) in const [(5.0, 3.0), (3.2, 3.0)]) {
+    final central = r.type == RoomType.dining;
+    for (final (w, d, room) in [(5.0, 3.0, 1.9), (3.2, 3.0, 1.9), if (central) (3.2, 2.6, 1.3)]) {
       Furniture? best;
-      var far = -1.0;
+      var far = double.negativeInfinity;
       for (var x = inner.x0; x <= inner.x1; x += .5) {
         for (var y = inner.y0; y <= inner.y1; y += .5) {
           for (final t in const [0, 1]) {
             final f = Furniture('dining', x, y, w, d, t);
-            final b = _rect(f, 1.9);
-            if (!_free(b)) continue;
-            final dist = (x - r.cx).abs() + (y - r.cy).abs();
+            final b = _rect(f, room);
+            // A table in the middle may stand near the open edges of its room.
+            if (central ? b.x0 < inner.x0 || b.y0 < inner.y0 || b.x1 > inner.x1 || b.y1 > inner.y1 || placed.any(b.hits) : !_free(b)) continue;
+            final dist = ((x - r.cx).abs() + (y - r.cy).abs()) * (central ? -1 : 1);
             if (dist > far) {
               far = dist;
               best = f;
@@ -284,7 +319,7 @@ class _Placer {
       }
       if (best != null) {
         floor.furniture.add(best);
-        placed.add(_rect(best, 1.9));
+        placed.add(_rect(best, room));
         return;
       }
     }

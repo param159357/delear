@@ -6,9 +6,13 @@ enum PropertyKind { house, flat }
 
 enum Facing {
   north(0, 'North'),
+  northEast(45, 'North-east'),
   east(90, 'East'),
+  southEast(135, 'South-east'),
   south(180, 'South'),
-  west(270, 'West');
+  southWest(225, 'South-west'),
+  west(270, 'West'),
+  northWest(315, 'North-west');
 
   const Facing(this.degrees, this.label);
   final int degrees;
@@ -27,11 +31,18 @@ enum HomeStyle {
 
 enum RoomType {
   living, lounge, kitchen, bedroom, bath, passage, stair, parking, balcony,
-  pooja, study, dressing, store;
+  pooja, study, dressing, store, dining, utility, sitout;
 
   bool get habitable =>
       this == living || this == lounge || this == kitchen || this == bedroom || this == study;
-  bool get openAir => this == parking || this == balcony;
+  bool get openAir => this == parking || this == balcony || this == sitout;
+
+  /// What a room of this kind is called when it has no name of its own.
+  String get label => switch (this) {
+        living => 'Living room', lounge => 'Family lounge', kitchen => 'Kitchen', bedroom => 'Bedroom', bath => 'Bathroom',
+        passage => 'Passage', stair => 'Stairs', parking => 'Parking', balcony => 'Balcony', pooja => 'Pooja room',
+        study => 'Study', dressing => 'Dressing', store => 'Store', dining => 'Dining', utility => 'Utility', sitout => 'Sit-out',
+      };
 }
 
 /// What the user asks for.
@@ -130,8 +141,24 @@ class Brief {
       );
 }
 
+/// A paint colour, a built-in material or a photo of the owner's own tile.
+class Surface {
+  const Surface({this.color, this.tex, this.photo, this.size = 2});
+
+  /// '#rrggbb'. Tints [tex] when both are given.
+  final String? color;
+  final String? tex, photo;
+
+  /// Side of one tile in feet, for photos and jointed tiles.
+  final double size;
+
+  factory Surface.fromJson(Map<String, dynamic> j) => Surface(
+      color: j['color'] as String?, tex: j['tex'] as String?, photo: j['photo'] as String?, size: (j['size'] as num).toDouble());
+  Map<String, dynamic> toJson() => {'color': ?color, 'tex': ?tex, 'photo': ?photo, 'size': size};
+}
+
 class Room {
-  Room(this.id, this.type, this.x, this.y, this.w, this.d, {this.owner, this.name = ''});
+  Room(this.id, this.type, this.x, this.y, this.w, this.d, {this.owner, this.name = '', this.walls, this.floor, this.side});
   final String id;
   final RoomType type;
   String name;
@@ -140,20 +167,43 @@ class Room {
   /// For an attached bath or dressing: the id of its bedroom.
   final String? owner;
 
+  /// What covers the walls and floor, when it differs from the style.
+  final Surface? walls, floor;
+
+  /// For stairs, the edge they are entered from: 0 front, 1 right, 2 back,
+  /// 3 left. The same on every floor.
+  int? side;
+
   double get area => w * d;
   double get cx => x + w / 2;
   double get cy => y + d / 2;
   double get right => x + w;
   double get front => y + d;
 
-  factory Room.fromJson(Map<String, dynamic> j) => Room(
-        j['id'] as String, RoomType.values.byName(j['type'] as String),
-        (j['x'] as num).toDouble(), (j['y'] as num).toDouble(), (j['w'] as num).toDouble(), (j['d'] as num).toDouble(),
-        owner: j['owner'] as String?, name: j['name'] as String,
-      );
+  bool holds(double px, double py) => px > x && px < right && py > y && py < front;
+  bool overlaps(Room o) => o.x < right && o.right > x && o.y < front && o.front > y;
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'type': type.name, 'name': name, 'x': x, 'y': y, 'w': w, 'd': d, 'owner': ?owner};
+  Room at(double x, double y, [double? w, double? d]) =>
+      Room(id, type, x, y, w ?? this.w, d ?? this.d, owner: owner, name: name, walls: walls, floor: floor, side: side);
+
+  Room change({RoomType? type, String? name, Surface? walls, Surface? floor, bool plainWalls = false, bool plainFloor = false, bool free = false}) =>
+      Room(id, type ?? this.type, x, y, w, d,
+          owner: free ? null : owner, name: name ?? this.name,
+          walls: plainWalls ? null : walls ?? this.walls, floor: plainFloor ? null : floor ?? this.floor, side: side);
+
+  factory Room.fromJson(Map<String, dynamic> j) {
+    Surface? surface(String key) => j[key] == null ? null : Surface.fromJson(j[key] as Map<String, dynamic>);
+    return Room(
+      j['id'] as String, RoomType.values.byName(j['type'] as String),
+      (j['x'] as num).toDouble(), (j['y'] as num).toDouble(), (j['w'] as num).toDouble(), (j['d'] as num).toDouble(),
+      owner: j['owner'] as String?, name: j['name'] as String, walls: surface('walls'), floor: surface('floor'), side: j['side'] as int?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id, 'type': type.name, 'name': name, 'x': x, 'y': y, 'w': w, 'd': d,
+        'owner': ?owner, 'walls': ?walls?.toJson(), 'floor': ?floor?.toJson(), 'side': ?side,
+      };
 }
 
 enum WallKind { external, internal, rail }
@@ -168,6 +218,10 @@ class Opening {
   double get width => to - from;
   bool get walkable => kind != OpeningKind.window;
 
+  Opening at(double from, double to) => Opening(kind, from, to, sill, head);
+
+  factory Opening.fromJson(Map<String, dynamic> j) => Opening(OpeningKind.values.byName(j['kind'] as String), (j['from'] as num).toDouble(),
+      (j['to'] as num).toDouble(), (j['sill'] as num).toDouble(), (j['head'] as num).toDouble());
   Map<String, dynamic> toJson() =>
       {'kind': kind.name, 'from': from, 'to': to, 'sill': sill, 'head': head};
 }
@@ -182,6 +236,10 @@ class Wall {
   final List<Opening> openings = [];
   double get length => to - from;
 
+  factory Wall.fromJson(Map<String, dynamic> j) => Wall(j['vertical'] as bool, (j['at'] as num).toDouble(), (j['from'] as num).toDouble(),
+      (j['to'] as num).toDouble(), WallKind.values.byName(j['kind'] as String), j['a'] as String?, j['b'] as String?)
+    ..openings.addAll([for (final o in j['openings'] as List) Opening.fromJson(o as Map<String, dynamic>)]);
+
   Map<String, dynamic> toJson() => {
         'vertical': vertical, 'at': at, 'from': from, 'to': to, 'kind': kind.name,
         'a': a, 'b': b, 'openings': [for (final o in openings) o.toJson()],
@@ -192,26 +250,63 @@ class Wall {
 /// the room. [turn] is quarter turns: 0 faces the front (+y), 1 faces +x,
 /// 2 faces the back, 3 faces -x.
 class Furniture {
-  const Furniture(this.type, this.x, this.y, this.w, this.d, this.turn);
+  const Furniture(this.type, this.x, this.y, this.w, this.d, this.turn, {this.color, this.photo, this.h});
+
+  /// A type the 3D view can build, or 'photo' for the owner's own piece.
   final String type;
   final double x, y, w, d;
   final int turn;
+
+  /// A colour for the main material, and for photo pieces the picture and height.
+  final String? color, photo;
+  final double? h;
   double get spanX => turn.isEven ? w : d;
   double get spanY => turn.isEven ? d : w;
 
-  Furniture moved(double x, double y, [int? turn]) => Furniture(type, x, y, w, d, turn ?? this.turn);
+  Furniture moved(double x, double y, [int? turn]) => Furniture(type, x, y, w, d, turn ?? this.turn, color: color, photo: photo, h: h);
+  Furniture sized(double w, double d) => Furniture(type, x, y, w, d, turn, color: color, photo: photo, h: h == null ? null : h! * w / this.w);
+  Furniture painted(String? color) => Furniture(type, x, y, w, d, turn, color: color, photo: photo, h: h);
 
   factory Furniture.fromJson(Map<String, dynamic> j) => Furniture(j['type'] as String, (j['x'] as num).toDouble(),
-      (j['y'] as num).toDouble(), (j['w'] as num).toDouble(), (j['d'] as num).toDouble(), j['turn'] as int);
-  Map<String, dynamic> toJson() => {'type': type, 'x': x, 'y': y, 'w': w, 'd': d, 'turn': turn};
+      (j['y'] as num).toDouble(), (j['w'] as num).toDouble(), (j['d'] as num).toDouble(), j['turn'] as int,
+      color: j['color'] as String?, photo: j['photo'] as String?, h: (j['h'] as num?)?.toDouble());
+  Map<String, dynamic> toJson() => {'type': type, 'x': x, 'y': y, 'w': w, 'd': d, 'turn': turn, 'color': ?color, 'photo': ?photo, 'h': ?h};
 }
 
 class FloorPlan {
-  FloorPlan(this.level, this.rooms);
+  FloorPlan(this.level, this.rooms, {this.rules = const {}});
   final int level;
   final List<Room> rooms;
   final List<Wall> walls = [];
   final List<Furniture> furniture = [];
+
+  /// Walls put up (true) or taken out (false) by hand, by [pairKey].
+  final Map<String, bool> rules;
+
+  static String pairKey(String? a, String? b) => (([a ?? '', b ?? '']..sort()).join('|'));
+
+  Room? ofType(RoomType t) => rooms.where((r) => r.type == t).firstOrNull;
+
+  /// The room guests are received in, or whatever comes closest.
+  Room? get heart => ofType(RoomType.living) ?? ofType(RoomType.lounge) ?? ofType(RoomType.dining) ?? ofType(RoomType.passage);
+
+  /// Which edge of the stairs is open, see [Room.side].
+  int stairSide(Room stair) {
+    if (stair.side case final s?) return s;
+    (int, double)? best;
+    for (final o in rooms) {
+      if (o == stair || o.type.openAir) continue;
+      final across = (o.front < stair.front ? o.front : stair.front) - (o.y > stair.y ? o.y : stair.y);
+      final along = (o.right < stair.right ? o.right : stair.right) - (o.x > stair.x ? o.x : stair.x);
+      final side = across > 0 && o.x == stair.right ? 1 : across > 0 && o.right == stair.x ? 3 : along > 0 && o.y == stair.front ? 0 : along > 0 && o.front == stair.y ? 2 : -1;
+      if (side < 0) continue;
+      final wish = switch (o.type) { RoomType.passage => 90, RoomType.lounge => 60, RoomType.dining => 50, RoomType.living => 45, _ => 0 };
+      // The flights need about ten feet to run.
+      final cost = wish + (side.isOdd ? across : along) + ((side.isOdd ? stair.w : stair.d) >= 9 ? 40 : 0);
+      if (best == null || cost > best.$2) best = (side, cost);
+    }
+    return best?.$1 ?? 0;
+  }
 
   Room? room(String? id) {
     for (final r in rooms) {
@@ -220,10 +315,20 @@ class FloorPlan {
     return null;
   }
 
+  /// Reads a floor back exactly as it was, walls and doors included.
+  factory FloorPlan.fromJson(Map<String, dynamic> j) {
+    final f = FloorPlan(j['level'] as int, [for (final r in j['rooms'] as List) Room.fromJson(r as Map<String, dynamic>)],
+        rules: {...?(j['rules'] as Map<String, dynamic>?)?.cast<String, bool>()});
+    f.walls.addAll([for (final w in j['walls'] as List) Wall.fromJson(w as Map<String, dynamic>)]);
+    f.furniture.addAll([for (final i in j['furniture'] as List) Furniture.fromJson(i as Map<String, dynamic>)]);
+    return f;
+  }
+
   Map<String, dynamic> toJson() => {
         'level': level,
-        'rooms': [for (final r in rooms) r.toJson()],
+        'rooms': [for (final r in rooms) r.type == RoomType.stair ? {...r.toJson(), 'side': stairSide(r)} : r.toJson()],
         'walls': [for (final w in walls) w.toJson()],
+        if (rules.isNotEmpty) 'rules': rules,
         'furniture': [for (final f in furniture) f.toJson()],
       };
 }
@@ -255,7 +360,7 @@ class HomePlan {
       brief, [for (final f in floors) f.level == floor.level ? floor : f], score ?? this.score, title,
       bx: bx, by: by, bw: bw, bd: bd, carInYard: carInYard);
 
-  double get builtArea => bw * bd * floors.length;
+  double get builtArea => floors.fold(0, (s, f) => s + f.rooms.fold(0, (t, r) => t + r.area));
 
   Map<String, dynamic> toJson() => {
         'plot': {'w': brief.width, 'd': brief.depth},

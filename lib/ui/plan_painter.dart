@@ -10,15 +10,17 @@ const _fills = {
   RoomType.kitchen: Color(0xFFFCE9DF), RoomType.bath: Color(0xFFDDF0F0), RoomType.passage: Color(0xFFF7F7F5),
   RoomType.stair: Color(0xFFECECEC), RoomType.parking: Color(0xFFE6E6E1), RoomType.balcony: Color(0xFFE6F0DE),
   RoomType.pooja: Color(0xFFFFE9B8), RoomType.study: Color(0xFFEDE8F5), RoomType.dressing: Color(0xFFF0EAF2),
-  RoomType.store: Color(0xFFEFEDE8),
+  RoomType.store: Color(0xFFEFEDE8), RoomType.dining: Color(0xFFFFF1D2), RoomType.utility: Color(0xFFE2ECEC),
+  RoomType.sitout: Color(0xFFEDE3D6),
 };
 
 /// Draws one floor to scale. [detailed] adds furniture, labels and dimensions.
 class PlanPainter extends CustomPainter {
-  PlanPainter(this.plan, this.level, {this.detailed = true, this.metric = false});
+  PlanPainter(this.plan, this.level, {this.detailed = true, this.unit = Unit.ft});
   final HomePlan plan;
   final int level;
-  final bool detailed, metric;
+  final bool detailed;
+  final Unit unit;
 
   /// Where the plot's top left corner lands, and how many pixels a foot takes.
   static (Offset, double) frame(Size size, Brief b, {bool detailed = true}) {
@@ -63,11 +65,11 @@ class PlanPainter extends CustomPainter {
     }
     // Building dimensions and compass.
     final wide = Offset((plan.bx + plan.bw / 2) * s, -15);
-    _text(canvas, length(plan.bw, metric: metric), wide, 12, FontWeight.w600);
+    _text(canvas, length(plan.bw, unit: unit), wide, 12, FontWeight.w600);
     canvas.save();
     canvas.translate(-15, (plan.by + plan.bd / 2) * s);
     canvas.rotate(-math.pi / 2);
-    _text(canvas, length(plan.bd, metric: metric), Offset.zero, 12, FontWeight.w600);
+    _text(canvas, length(plan.bd, unit: unit), Offset.zero, 12, FontWeight.w600);
     canvas.restore();
     _text(canvas, b.isFlat ? '${b.facing.label} side' : 'Road (${b.facing.label.toLowerCase()})', Offset(b.width * s / 2, b.depth * s + 16), 12, FontWeight.w600);
     _north(canvas, Offset(b.width * s + 13, -13));
@@ -118,9 +120,7 @@ class PlanPainter extends CustomPainter {
   }
 
   void _stairs(Canvas canvas, FloorPlan floor, Room r, double s, Paint p) {
-    final passage = floor.rooms.firstWhere((o) => o.type == RoomType.passage);
-    final sideways = passage.x == r.right || passage.right == r.x;
-    final near = sideways ? passage.x > r.x : passage.y > r.y;
+    final side = floor.stairSide(r), sideways = side.isOdd, near = side < 2;
     final run = sideways ? r.w : r.d;
     Offset at(double u, double v) {
       final q = near ? run - u : u;
@@ -169,6 +169,12 @@ class PlanPainter extends CustomPainter {
           }
         }
         shape(body, 3);
+      case 'washer':
+        shape(body);
+        canvas.drawCircle(Offset.zero, w * .32, p);
+      case 'sink':
+        shape(body);
+        shape(body.deflate(.3 * s));
       case 'desk':
         shape(Rect.fromCenter(center: Offset(0, d / 2 + .5 * s), width: 1.4 * s, height: 1.3 * s));
         shape(body);
@@ -206,7 +212,7 @@ class PlanPainter extends CustomPainter {
       if (math.max(r.w, r.d) * s < 60) return;
     }
     // Inside measurements, wall to wall.
-    final size = '${length(r.w - .5, metric: metric)} × ${length(r.d - .5, metric: metric)}';
+    final size = '${length(r.w - .5, unit: unit)} × ${length(r.d - .5, unit: unit)}';
     final upright = r.d > r.w * 1.6 && r.w * s < 70;
     final room = (upright ? r.d : r.w) * s - 8, tall = (upright ? r.w : r.d) * s - 4;
     for (final fs in const [12.0, 11.0, 10.0, 9.0, 8.0]) {
@@ -254,5 +260,5 @@ class PlanPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(PlanPainter old) =>
-      old.plan != plan || old.level != level || old.metric != metric || old.detailed != detailed;
+      old.plan != plan || old.level != level || old.unit != unit || old.detailed != detailed;
 }

@@ -2,6 +2,7 @@ import 'package:delear/core/cost.dart';
 import 'package:delear/core/generator.dart';
 import 'package:delear/core/models.dart';
 import 'package:delear/ui/cost_sheet.dart';
+import 'package:delear/ui/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -28,7 +29,7 @@ void main() {
       return '${rupees(e.low)} to ${rupees(e.high)}';
     }
 
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(child: CostSheet(plan: plan, metric: false)))));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(child: CostSheet(plan: plan, unit: Unit.ft)))));
     expect(find.text(range(2300)), findsOneWidget);
     await tester.tap(find.text('Premium'));
     await tester.pump();

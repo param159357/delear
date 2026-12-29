@@ -46,6 +46,7 @@ const DEFS = {
   outside: ['outside', 'stucco', 2.2, 1, 0, 0.7], outside2: ['outside2', 'walnut', 1.6, 1, 0, 0.6, { grain: true }],
   feature: ['feature', 'slate', 2, 1, 0, 1], roofTiles: ['#ffffff', 'roofTiles', 2, 1, 0, 1],
   concrete: ['#b5b1a8', 'plaster', 2, 1, 0, 1], paving: ['#cfc3b2', 'pavers', 2.2, 1, 0, 1], grass: ['#a6cf7c', 'grass', 2.2, 1, 0, 1],
+  cap: ['#4a535c', null, 1, 0.9, 0, 0],
   road: ['#b9b9b9', 'asphalt', 3, 1, 0, 1], line: ['#e9e6da', null, 1, 0.8, 0, 0],
   lamp: ['#fffaf2', null, 1, 0.6, 0, 0, { emissive: new THREE.Color('#ffeed8') }],
   glass: ['#dfeaea', null, 1, 0.03, 0, 0, { transparent: true, opacity: 0.14, depthWrite: false }],
@@ -69,12 +70,10 @@ export function createMaterials() {
     all[`print${i}`] = new THREE.MeshStandardMaterial({ map: print(tones, i), roughness: 0.8 });
     all[`print${i}`].userData = { slot: '#', skip: true, repeat: 1 };
   }
-  all.tree = new THREE.MeshBasicMaterial({ alphaTest: 0.4, side: THREE.DoubleSide });
-  all.tree.userData = { slot: '#', skip: true };
   /** Loads the photos a style needs, then swaps them in together. */
   const apply = async (name) => {
     const style = STYLES[name] ?? STYLES.modern;
-    const list = Object.entries(all).filter(([, m]) => !m.userData.skip).map(([key, m]) => [m, key in style.tex ? style.tex[key] : m.userData.tex]);
+    const list = Object.entries(all).filter(([, m]) => !m.userData.skip).map(([key, m]) => ((k) => [m, k in style.tex ? style.tex[k] : m.userData.tex])(m.userData.like ?? key));
     const maps = await Promise.all(list.map(([, tex]) => (tex ? loadTexture(tex) : null)));
     list.forEach(([m, tex], i) => {
       const t = maps[i];
@@ -86,6 +85,17 @@ export function createMaterials() {
       m.needsUpdate = true;
     });
   };
+  /** The same material in the owner's colour. It follows the style in all else. */
+  const tinted = (like, color) => {
+    const key = `c:${like}:${color}`;
+    if (!all[key]) {
+      const m = (all[key] = all[like].clone());
+      m.userData = { ...all[like].userData, slot: '#', like };
+      m.color.set(color);
+    }
+    return all[key];
+  };
+  Object.defineProperty(all, 'tinted', { value: tinted });
   return { all, apply };
 }
 

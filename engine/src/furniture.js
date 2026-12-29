@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { sphere } from './kit.js';
+import { Kit } from './kit.js';
+import { photo, texture } from './surfaces.js';
 
 // Every piece is placed in feet around its own centre: back at -z, facing +z.
 // Scanned models are used where a free one exists; the rest is built here.
@@ -187,15 +188,203 @@ const MAKERS = {
       k.add(`print${i}`, g, x, 5.175, z + 0.13);
     }
   },
-car(k, w, d) {
+  car(k, w, d) {
     k.model('car', 0, 0, 0, { turn: d > w ? Math.PI / 2 : 0 });
   },
+  washer(k, w, d) {
+    k.box('ceramic', 0, 0.08, 0, w, 2.7, d - 0.1, 0.05).box('dark', 0, 0, 0, w - 0.2, 0.1, d - 0.3);
+    k.add('steel', new THREE.TorusGeometry(w * 0.28, 0.07, 12, 32), 0, 1.4, d / 2 - 0.03).add('screen', new THREE.CircleGeometry(w * 0.27, 32), 0, 1.4, d / 2 - 0.03);
+    k.box('dark', w * 0.18, 2.38, d / 2 - 0.06, w * 0.4, 0.22, 0.04).cyl('steel', -w * 0.3, 2.78, 0, 0.01, 0.01);
+  },
+  sink(k, w, d) {
+    k.box('cabinet', 0, 0.3, -0.05, w, 2.3, d - 0.15).box('counter', 0, 2.6, 0, w + 0.04, 0.12, d);
+    k.box('steel', 0, 2.68, 0.04, w * 0.7, 0.06, d * 0.6, 0.02).box('dark', 0, 2.735, 0.04, w * 0.6, 0.01, d * 0.48);
+    k.cyl('steel', 0, 2.72, -d / 2 + 0.2, 0.045, 0.8).box('steel', 0, 3.48, -d / 2 + 0.42, 0.06, 0.06, 0.5);
+  },
+  bench(k, w, d) {
+    for (const s of [-1, 1]) k.box('dark', s * (w / 2 - 0.3), 0, 0, 0.14, 1.35, d - 0.15);
+    for (let i = 0; i < 4; i++) k.box('wood', 0, 1.35, -d / 2 + (d / 4) * (i + 0.5), w, 0.12, d / 4 - 0.05, 0.02);
+    for (let i = 0; i < 3; i++) k.box('wood', 0, 1.75 + i * 0.42, -d / 2 + 0.06, w, 0.3, 0.08, 0.02);
+    for (const s of [-1, 1]) k.box('dark', s * (w / 2 - 0.3), 1.35, -d / 2 + 0.02, 0.14, 1.5, 0.08);
+    k.soft('fabric2', -w / 2 + 0.75, 1.46, -d / 2 + 0.5, 1.1, 1.05, 0.38, { puff: 3.5, rx: -0.25, ry: 0.15 });
+  },
+};
+
+// What takes the colour when the owner paints a piece.
+const PAINTED = {
+  sofa: ['fabric', 'sofaClassic', 'sofaLuxury'], armchair: ['armchair'], bed: ['fabric', 'throw'], wardrobe: ['cabinet', 'cabinet2'],
+  cabinet: ['cabinet'], counter: ['cabinet', 'cabinet2'], fridge: ['steel'], tv: ['wood', 'console'], coffee: ['coffee'], dining: ['wood', 'diningChair'],
+  nightstand: ['sideTable'], desk: ['wood', 'cabinet2'], bookshelf: ['shelves'], basin: ['cabinet'], sink: ['cabinet'], mandir: ['wood'],
+  washer: ['ceramic'], bench: ['wood'], car: ['car'],
 };
 
 // Pieces the visitor can walk over or that hug the wall.
 export const WALK_OVER = new Set(['shower', 'art']);
 
-export function addFurniture(kit, item, y) {
-  kit.at(item.x, y, item.y, item.turn);
-  MAKERS[item.type]?.(kit, item.w, item.d);
+const TALL = {
+  sofa: 2.7, coffee: 1.8, tv: 7.7, armchair: 3, plant: 4, dining: 3.4, bed: 4.1, nightstand: 2.6, wardrobe: 7.5, desk: 4.1, bookshelf: 6, counter: 7.3,
+  fridge: 6, cabinet: 6.7, wc: 2.6, shower: 7, basin: 6.6, mandir: 5.8, art: 6, car: 5, washer: 2.8, sink: 3.6, bench: 3,
+};
+export const tallness = (o) => (o.type === 'photo' ? o.h ?? 3 : TALL[o.type] ?? 3);
+
+const laid = new Map(), built = new Map(), modelPaint = new Map();
+const nothing = new Proxy({}, { get: () => ({ userData: { repeat: 1 } }) });
+
+/** The scanned models a piece is made of. */
+export function itemModels(o) {
+  if (o.type === 'photo') return [];
+  const key = `${o.type}|${o.w}|${o.d}`;
+  if (!laid.has(key)) {
+    const k = new Kit(nothing);
+    k.add = () => k; // only the models are of interest
+    MAKERS[o.type]?.(k.at(0, 0, 0), o.w, o.d);
+    if (o.type === 'dining') k.model('pendant', 0, 0, 0, { height: 1 });
+    laid.set(key, [...new Set(k.models.map((m) => m.name))]);
+  }
+  return laid.get(key);
+}
+
+/** One piece around its own centre, in metres. Copies share their shapes. */
+export function buildItem(o, materials, library) {
+  const key = o.type === 'photo' ? `photo|${o.photo}|${o.w}|${o.d}|${o.h}` : `${o.type}|${o.w}|${o.d}`;
+  if (!built.has(key)) {
+    let g;
+    if (o.type === 'photo') g = photoPiece(o);
+    else {
+      const k = new Kit(materials);
+      MAKERS[o.type]?.(k.at(0, 0, 0), o.w, o.d);
+      g = k.build(library, true);
+      if (o.type === 'dining') {
+        // The lamp above the table goes wherever the table goes.
+        const lamp = new Kit(materials).at(0, 0, 0).model('pendant', 0, 6.85, 0, { height: 2.62 }).build(library, true);
+        for (const m of [...lamp.children]) {
+          m.userData.high = true;
+          g.add(m);
+        }
+      }
+    }
+    built.set(key, g);
+  }
+  const copy = built.get(key).clone();
+  if (o.color) {
+    for (const m of copy.children) {
+      const name = m.userData.mat;
+      if (!PAINTED[o.type]?.includes(name)) continue;
+      if (materials[name]) m.material = materials.tinted(name, o.color);
+      else {
+        const id = `${m.material.uuid}${o.color}`;
+        if (!modelPaint.has(id)) {
+          const p = m.material.clone();
+          p.color.set(o.color);
+          // The scan's own dye would muddy the new colour, so only its shading stays.
+          p.onBeforeCompile = (s) => (s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n#ifdef USE_MAP\n{ float g = dot(sampledDiffuseColor.rgb, vec3(0.3, 0.6, 0.1)); diffuseColor.rgb = diffuse * clamp(0.55 + g * 1.4, 0.0, 1.3); }\n#endif'));
+          p.customProgramCacheKey = () => 'dyed';
+          modelPaint.set(id, p);
+        }
+        m.material = modelPaint.get(id);
+      }
+    }
+  }
+  return copy;
+}
+
+/** The outline of whatever is not see-through in a picture, in 0..1. */
+function outline(image) {
+  const n = 160, w = n + 2, cv = document.createElement('canvas');
+  cv.width = cv.height = w;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.drawImage(image, 1, 1, n, n);
+  const px = g.getImageData(0, 0, w, w).data;
+  // The largest connected shape counts; specks do not.
+  const mark = new Int32Array(w * w);
+  let best = 0, size = 0;
+  for (let i = 0, id = 0; i < w * w; i++) {
+    if (mark[i] || px[i * 4 + 3] < 128) continue;
+    const queue = [i];
+    mark[i] = ++id;
+    for (let q = 0; q < queue.length; q++) for (const s of [1, -1, w, -w]) {
+      const o = queue[q] + s;
+      if (o >= 0 && o < w * w && !mark[o] && px[o * 4 + 3] >= 128) (mark[o] = id), queue.push(o);
+    }
+    if (queue.length > size) [best, size] = [id, queue.length];
+  }
+  if (!size) return null;
+  const on = (x, y) => mark[y * w + x] === best;
+  // Walk around it with the shape always on the right hand side.
+  let start = 0;
+  while (mark[start] !== best) start++;
+  const sx = start % w, sy = (start - sx) / w, DIR = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  const pts = [];
+  let x = sx, y = sy, d = 0;
+  do {
+    pts.push([x, y]);
+    x += DIR[d][0];
+    y += DIR[d][1];
+    // The two pixels ahead of this corner decide the turn.
+    const cell = (a) => {
+      const [fx, fy] = DIR[d], [rx, ry] = DIR[(d + 1) % 4];
+      return on(x + (fx + (a ? rx : -rx) - 1) / 2, y + (fy + (a ? ry : -ry) - 1) / 2);
+    };
+    if (cell(false)) d = (d + 3) % 4;
+    else if (!cell(true)) d = (d + 1) % 4;
+  } while ((x !== sx || y !== sy) && pts.length < 4000);
+  // Stairs of pixels become straight lines.
+  const thin = (l) => {
+    if (l.length < 3) return l;
+    const [a, b] = [l[0], l.at(-1)], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    let far = 0, at = 0;
+    l.forEach((p, i) => {
+      const off = a[0] === b[0] && a[1] === b[1] ? Math.hypot(p[0] - a[0], p[1] - a[1]) : Math.abs((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) / len;
+      if (off > far) [far, at] = [off, i];
+    });
+    return far > 1.1 ? [...thin(l.slice(0, at + 1)).slice(0, -1), ...thin(l.slice(at))] : [a, b];
+  };
+  const half = pts.length >> 1, line = [...thin(pts.slice(0, half + 1)).slice(0, -1), ...thin([...pts.slice(half), pts[0]]).slice(0, -1)];
+  const color = ([a, b]) => {
+    // The colour a little way inside the edge.
+    let r = [150, 140, 130];
+    for (let s = 3; s >= 1; s--) for (const [dx, dy] of [...DIR, [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+      const cx = Math.round(a + dx * s), cy = Math.round(b + dy * s);
+      if (cx >= 0 && cy >= 0 && cx < w && cy < w && on(cx, cy)) return [...px.slice((cy * w + cx) * 4, (cy * w + cx) * 4 + 3)];
+    }
+    return r;
+  };
+  return line.map((p) => ({ x: Math.min(1, Math.max(0, (p[0] - 1) / n)), y: Math.min(1, Math.max(0, 1 - (p[1] - 1) / n)), color: color(p) }));
+}
+
+/** The owner's own piece: the photo on the front, given depth along its outline. */
+function photoPiece({ photo: id, w, d, h = 3 }) {
+  const group = new THREE.Group(), image = photo(id), FT = 0.3048;
+  const line = image && outline(image);
+  if (!line || line.length < 3) {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(w * FT, h * FT, d * FT).translate(0, (h * FT) / 2, 0), new THREE.MeshStandardMaterial({ color: '#b9b2a6' }));
+    return group.add(box);
+  }
+  const map = texture(image);
+  const skin = new THREE.MeshStandardMaterial({ map, roughness: 0.85, alphaTest: 0.5, side: THREE.DoubleSide });
+  const edge = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
+  const X = (p) => (p.x - 0.5) * w * FT, Y = (p) => p.y * h * FT, z = (d / 2) * FT;
+  const shape = new THREE.Shape(line.map((p) => new THREE.Vector2(p.x, p.y)));
+  for (const s of [1, -1]) {
+    const g = new THREE.ShapeGeometry(shape), pos = g.attributes.position;
+    for (let i = 0; i < pos.count; i++) pos.setXYZ(i, X({ x: pos.getX(i) }), Y({ y: pos.getY(i) }), s * z);
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(Array.from({ length: pos.count }, () => [0, 0, s]).flat(), 3));
+    group.add(new THREE.Mesh(g, skin));
+  }
+  const pos = [], col = [], c = new THREE.Color();
+  line.forEach((a, i) => {
+    const b = line[(i + 1) % line.length];
+    for (const [p, q] of [[a, z], [b, z], [b, -z], [a, z], [b, -z], [a, -z]]) {
+      pos.push(X(p), Y(p), q);
+      c.setRGB(...p.color.map((v) => (v / 255) * 0.9), THREE.SRGBColorSpace);
+      col.push(c.r, c.g, c.b);
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  group.add(new THREE.Mesh(g, edge));
+  for (const m of group.children) m.castShadow = m.receiveShadow = true;
+  return group;
 }

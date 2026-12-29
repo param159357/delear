@@ -69,7 +69,8 @@ export class Kit {
     return this;
   }
 
-  build(library) {
+  /** [plain] keeps every model a mesh of its own, for groups that are copied. */
+  build(library, plain = false) {
     const group = new THREE.Group();
     for (const [key, list] of this.parts) {
       const [mat, styles] = key.split('|');
@@ -79,7 +80,7 @@ export class Kit {
       const mesh = new THREE.Mesh(g, this.materials[mat]);
       mesh.castShadow = mat !== 'glass' && mat !== 'lamp';
       mesh.receiveShadow = mat !== 'glass';
-      mesh.userData.own = true;
+      mesh.userData.mat = mat;
       if (styles) mesh.userData.styles = styles.split(',');
       group.add(mesh);
     }
@@ -98,13 +99,23 @@ export class Kit {
       const long = lib.size.z > lib.size.x * 1.25, wide = long ? lib.size.z : lib.size.x;
       const spin = new THREE.Matrix4().makeRotationY(long ? Math.PI / 2 : 0);
       for (const part of lib.parts) {
-        const mesh = new THREE.InstancedMesh(part.geometry, part.material, list.length);
-        list.forEach((m, i) => {
+        const place = (m) => {
           const s = m.width ? (m.width * FT) / wide : m.height ? (m.height * FT) / lib.size.y : 1;
-          const at = m.matrix.clone();
-          const p = new THREE.Vector3().setFromMatrixPosition(at).multiplyScalar(FT);
-          mesh.setMatrixAt(i, at.setPosition(p).scale(new THREE.Vector3(s, s, s)).multiply(spin).multiply(part.matrix));
-        });
+          const at = m.matrix.clone(), p = new THREE.Vector3().setFromMatrixPosition(at).multiplyScalar(FT);
+          return at.setPosition(p).scale(new THREE.Vector3(s, s, s)).multiply(spin).multiply(part.matrix);
+        };
+        if (plain) {
+          for (const m of list) {
+            const mesh = new THREE.Mesh(part.geometry, part.material);
+            mesh.applyMatrix4(place(m));
+            mesh.castShadow = mesh.receiveShadow = true;
+            mesh.userData = { mat: m.name, ...(m.styles && { styles: m.styles }) };
+            group.add(mesh);
+          }
+          continue;
+        }
+        const mesh = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+        list.forEach((m, i) => mesh.setMatrixAt(i, place(m)));
         mesh.castShadow = mesh.receiveShadow = true;
         if (list[0].styles) mesh.userData.styles = list[0].styles;
         mesh.computeBoundingSphere();

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/furnish.dart';
 import '../core/models.dart';
 import '../core/walls.dart';
+import '../ui/theme.dart' show Unit;
 import 'sync.dart';
 
 /// A saved design. The rooms themselves are stored, so a saved home never
@@ -21,17 +22,21 @@ class Project {
       Project(id: id, name: name ?? this.name, plan: plan ?? this.plan, savedAt: DateTime.now(), style: style ?? this.style);
 
   Map<String, dynamic> toJson() => {
-        'v': 2, 'id': id, 'name': name, 'savedAt': savedAt.toUtc().toIso8601String(), 'style': style.name,
+        'v': 3, 'id': id, 'name': name, 'savedAt': savedAt.toUtc().toIso8601String(), 'style': style.name,
         'brief': plan.brief.toJson(), 'score': plan.score.toJson(), 'title': plan.title,
         'building': [plan.bx, plan.by, plan.bw, plan.bd], 'carInYard': plan.carInYard,
-        'floors': [for (final f in plan.floors) [for (final r in f.rooms) r.toJson()]],
-        'furniture': [for (final f in plan.floors) [for (final i in f.furniture) i.toJson()]],
+        'floors': [for (final f in plan.floors) f.toJson()],
       };
 
   factory Project.fromJson(Map<String, dynamic> j) {
     final brief = Brief.fromJson(j['brief'] as Map<String, dynamic>);
     final floors = <FloorPlan>[];
     for (final (level, rooms) in (j['floors'] as List).indexed) {
+      if (rooms is Map<String, dynamic>) {
+        floors.add(FloorPlan.fromJson(rooms));
+        continue;
+      }
+      // Versions 1 and 2 kept only the rooms; walls and doors follow from them.
       final floor = FloorPlan(level, [for (final r in rooms as List) Room.fromJson(r as Map<String, dynamic>)]);
       buildWalls(floor, brief);
       // Designs saved by the first version have no furniture of their own.
@@ -69,7 +74,7 @@ class ProjectStore extends ChangeNotifier {
     }
   }
 
-  static const _index = 'projects', _metric = 'metric', _deleted = 'deleted';
+  static const _index = 'projects', _metric = 'metric', _unit = 'unit', _deleted = 'deleted';
   final SharedPreferences _prefs;
   final _projects = <Project>[];
   final _unreadable = <String>[];
@@ -78,8 +83,8 @@ class ProjectStore extends ChangeNotifier {
   int get unreadable => _unreadable.length;
   Project? byId(String id) => _projects.where((p) => p.id == id).firstOrNull;
 
-  bool get metric => _prefs.getBool(_metric) ?? false;
-  Future<void> setMetric(bool v) => _prefs.setBool(_metric, v);
+  Unit get unit => Unit.values.asNameMap()[_prefs.getString(_unit)] ?? (_prefs.getBool(_metric) ?? false ? Unit.m : Unit.ft);
+  Future<void> setUnit(Unit u) => _prefs.setString(_unit, u.name);
 
   Future<void> save(Project p) async {
     final at = _projects.indexWhere((e) => e.id == p.id);

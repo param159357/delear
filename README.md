@@ -6,7 +6,7 @@ Enter the size of a plot or flat, get ranked furnished layouts, review them in 2
 
 | Path | What it does |
 | --- | --- |
-| `lib/core` | Layout generator, walls and doors, furniture placement, scores, hand edits. Plain Dart, no UI. |
+| `lib/core` | Layout generator, walls and doors, furniture placement, scores, hand edits. Plain Dart, no UI. `design.dart` holds every change an owner can make by hand. |
 | `lib/data` | Saved designs, free allowance, Google Play plan, cloud backup |
 | `lib/ui` | Screens and the 2D plan |
 | `engine` | 3D viewer (three.js), bundled into `assets/engine` and shown offline in a WebView |
@@ -32,7 +32,7 @@ npm run build
 
 `npm run assets` downloads and compresses the models, materials and sky again. They come from [Poly Haven](https://polyhaven.com) and are CC0: free for commercial use, no credit required. Add names to rebuild only some, for example `npm run assets -- car stone`.
 
-House fronts for each style are in `engine/src/facade.js`. Building and interior rates are in `lib/core/cost.dart`; review them once a year. The pictures in `assets/images` are screenshots of the 3D view.
+House fronts for each style are in `engine/src/facade.js`. Building and interior rates are in `lib/core/cost.dart`; review them once a year. The slanted pictures on the layout cards are drawn on the phone by the same 3D engine (`lib/ui/pictures.dart`) and kept in its cache. `assets/sample/home.json` is the plan drawn on the opening screen.
 
 ## Free allowance and paid plan
 
@@ -63,3 +63,9 @@ flutter test
 2. `flutter build appbundle --flavor prod --release --dart-define-from-file=env/prod.json`
 
 Without the key the release is left unsigned on purpose.
+
+## Changing a design
+
+`lib/ui/editor.dart` holds the plan being changed, the selection and undo. The 2D page and the 3D view both show it, with the same tools (`edit_panel.dart`). The 3D page only reports touches and drags; what they mean is decided in Dart, which sends the changed plan back.
+
+Photos of furniture, tiles and paint (`capture_page.dart`, `lib/data/cutout.dart`) stay in the app's own folder on the phone and are not part of the backup. Google Play services download the model that cuts furniture out of its background the first time it is used; until then a simpler method is used.

@@ -71,7 +71,7 @@ void main() {
   });
 
   test('lengths read naturally', () {
-    expect(length(12.5, metric: false), "12' 6\"");
-    expect(length(10, metric: true), '3.05 m');
+    expect(length(12.5, unit: Unit.ft), "12' 6\"");
+    expect(length(10, unit: Unit.m), '3.05 m');
   });
 }

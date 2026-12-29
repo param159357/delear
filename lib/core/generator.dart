@@ -1,6 +1,9 @@
 /// Rules-based layout generator.
 ///
-/// Every layout has a "head" (living room, optionally with a kitchen, porch or
+/// Most homes come from family.dart. Narrow plots, and requests it cannot fill,
+/// use the corridor plans made here.
+///
+/// A corridor layout has a "head" (living room, optionally with a kitchen, porch or
 /// bedroom beside it) and a passage running from it with a column of rooms on
 /// one or both sides. Running the passage front-to-back or side-to-side, and
 /// varying sizes and room order, gives many candidates; the best few that
@@ -10,6 +13,7 @@ library;
 
 import 'dart:math' as math;
 
+import 'family.dart';
 import 'furnish.dart';
 import 'models.dart';
 import 'walls.dart';
@@ -85,6 +89,17 @@ List<HomePlan> _search(Brief b, int count) {
   final maxD = _halfDown(b.depth - (flat ? 0 : b.openFront + b.openBack));
   final found = <String, (_Candidate, bool mirrored, double w, double d, bool yard, Score score)>{};
 
+  void offer(List<List<Room>> plain, double quality, String kind, double w, double d, bool yard) {
+    for (final mirrored in const [false, true]) {
+      final floors = mirrored ? _mirror(plain, w) : plain;
+      final s = _score(b, floors, w, d), key = '$mirrored/$kind';
+      final old = found[key];
+      if (old == null || s.total + quality > old.$6.total + old.$1.quality) {
+        found[key] = (_Candidate(floors, quality, kind), mirrored, w, d, yard, s);
+      }
+    }
+  }
+
   void run(bool yard) {
     final depths = <double>{
       if (!yard || b.openFront >= 16) maxD,
@@ -94,19 +109,17 @@ List<HomePlan> _search(Brief b, int count) {
     };
     for (final d in depths) {
       if (d < 18) continue;
+      final widths = {maxW, if (!flat && !b.sharedLeft && !b.sharedRight) for (final k in const [.85, .7]) if (maxW * k >= 30) _halfDown(maxW * k)};
+      for (final w in widths) {
+        for (final (floors, kind) in familyHomes(b, w, d, porch: b.parking && !yard && !flat)) {
+          offer(floors, 0, kind, w, d, yard);
+        }
+      }
       for (final f in _frames(b, maxW, d)) {
         for (final needs in _programs(b)) {
           final c = _fill(b, f, needs, porch: b.parking && !yard && !flat);
           if (c == null) continue;
-          for (final mirrored in const [false, true]) {
-            final floors = mirrored ? _mirror(c.floors, maxW) : c.floors;
-            final s = _score(b, floors, maxW, d);
-            final key = '${f.vertical}/$mirrored/${c.key}';
-            final old = found[key];
-            if (old == null || s.total + c.quality > old.$6.total + old.$1.quality) {
-              found[key] = (_Candidate(floors, c.quality, c.key), mirrored, maxW, d, yard, s);
-            }
-          }
+          offer([for (final r in c.floors) _divide(b, r)], c.quality - 20, '${f.vertical}/${c.key}', maxW, d, yard);
         }
       }
     }
@@ -122,11 +135,15 @@ List<HomePlan> _search(Brief b, int count) {
     });
 
   final picked = <(_Candidate, bool, double, double, bool, Score)>[];
-  for (final minDistance in const [0.22, 0.1]) {
+  final top = ranked.isEmpty ? 0 : ranked.first.$6.total;
+  // Good homes that differ a little come before weaker ones that differ more.
+  for (final (minDistance, behind) in const [(0.22, 5), (0.12, 5), (0.22, 100), (0.1, 100)]) {
     for (final r in ranked) {
       if (picked.length >= count) break;
+      if (r.$6.total < top - behind) continue;
       if (picked.contains(r)) continue;
-      if (picked.every((p) => _difference(p.$1.floors, r.$1.floors, math.max(r.$3, p.$3), math.max(r.$4, p.$4)) > minDistance)) {
+      final turned = _mirror(r.$1.floors, r.$3);
+      if (picked.every((p) => [r.$1.floors, turned].every((o) => _difference(p.$1.floors, o, math.max(r.$3, p.$3), math.max(r.$4, p.$4)) > minDistance))) {
         picked.add(r);
       }
     }
@@ -136,6 +153,44 @@ List<HomePlan> _search(Brief b, int count) {
   return [
     for (final (i, p) in picked.indexed) _finish(b, p.$1.floors, p.$3, p.$4, p.$5, p.$6, 'Design ${i + 1}'),
   ];
+}
+
+/// Gives the dining its own room and the kitchen a utility, where they fit.
+List<Room> _divide(Brief b, List<Room> rooms) {
+  final out = [...rooms];
+  final live = out.where((r) => r.type == RoomType.living).firstOrNull, hall = out.where((r) => r.type == RoomType.passage).firstOrNull;
+  if (live != null && hall != null && live.w >= 9 && live.w <= 16 && live.d >= 18.5 && hall.front == live.y) {
+    final deep = math.min(10.0, _half(live.d - 10));
+    out
+      ..remove(live)
+      ..add(Room(live.id, live.type, live.x, live.y + deep, live.w, live.d - deep))
+      ..add(Room('${live.id}d', RoomType.dining, live.x, live.y, live.w, deep));
+  } else if (live != null && hall != null && live.d >= 9 && live.d <= 16 && live.w >= 18.5 && hall.x == live.right) {
+    final wide = math.min(10.0, _half(live.w - 10));
+    out
+      ..remove(live)
+      ..add(Room(live.id, live.type, live.x, live.y, live.w - wide, live.d))
+      ..add(Room('${live.id}d', RoomType.dining, live.right - wide, live.y, wide, live.d));
+  }
+  final k = out.where((r) => r.type == RoomType.kitchen).firstOrNull;
+  if (k != null) {
+    final hubs = out.where((r) => const {RoomType.dining, RoomType.living, RoomType.passage}.contains(r.type)).toList();
+    for (final cut in const [4.5, 4.0]) {
+      // Off the end that leaves the kitchen its way in and an outer wall.
+      final parts = [
+        if (k.d - cut >= 7) (Room(k.id, k.type, k.x, k.y + cut, k.w, k.d - cut), Room('${k.id}u', RoomType.utility, k.x, k.y, k.w, cut)),
+        if (k.w - cut >= 7) (Room(k.id, k.type, k.x + cut, k.y, k.w - cut, k.d), Room('${k.id}u', RoomType.utility, k.x, k.y, cut, k.d)),
+        if (k.w - cut >= 7) (Room(k.id, k.type, k.x, k.y, k.w - cut, k.d), Room('${k.id}u', RoomType.utility, k.right - cut, k.y, cut, k.d)),
+      ];
+      final fine = parts.where((p) => p.$1.area >= 60 && hubs.any((h) => touch(h, p.$1, 3.5))).firstOrNull;
+      if (fine == null) continue;
+      out
+        ..remove(k)
+        ..addAll([fine.$1, fine.$2]);
+      break;
+    }
+  }
+  return out;
 }
 
 Iterable<_Frame> _frames(Brief b, double w, double d) sync* {
@@ -324,7 +379,8 @@ _Candidate? _fill(Brief b, _Frame f, List<_FloorNeed> needs, {required bool porc
           live.d -= _balcony;
           rooms.add(Room('$id-${n++}', RoomType.balcony, live.x, live.y + live.d, live.w, _balcony));
         }
-        emit(RoomType.passage, f.h, f.c1, colLen, f.p);
+        // A balcony must not cut the passage off from the living room.
+        if (!touch(live, emit(RoomType.passage, f.h, f.c1, colLen, f.p))) continue;
 
         for (final a in const [true, false]) {
           final cw = f.colWidth(a);
@@ -422,20 +478,27 @@ List<double>? _fit(List<_Seg> s, double len) {
 }
 
 const _targets = {
-  RoomType.living: 240.0, RoomType.lounge: 160.0, RoomType.kitchen: 90.0, RoomType.bedroom: 140.0,
+  RoomType.living: 200.0, RoomType.lounge: 160.0, RoomType.kitchen: 90.0, RoomType.bedroom: 140.0,
   RoomType.bath: 40.0, RoomType.study: 90.0, RoomType.pooja: 28.0, RoomType.store: 25.0,
-  RoomType.dressing: 35.0, RoomType.parking: 170.0, RoomType.balcony: 60.0,
+  RoomType.dining: 110.0, RoomType.utility: 32.0, RoomType.sitout: 60.0, RoomType.dressing: 35.0, RoomType.parking: 170.0, RoomType.balcony: 60.0,
 };
 
+/// How much larger than usual the rooms can be on this plot, 1 to 1.7.
+double roominess(Brief b) {
+  final each = b.isFlat ? b.width * b.depth : (b.width - 2 * b.openSides) * (b.depth - b.openFront - b.openBack);
+  final need = 420 + 270 * b.bedrooms + 45 * b.bathrooms + (b.parking ? 170 : 0) + 110 * (b.floors - 1);
+  return (each * b.floors / need * .85).clamp(1.0, 1.7).toDouble();
+}
+
 /// How well sized and proportioned a room is, 0..1.
-double _fitness(Room r) {
+double fitness(Room r, [double roomy = 1]) {
   final target = _targets[r.type];
   if (target == null) return 1;
-  final k = r.area / target;
+  final k = r.area / (r.type.habitable || r.type == RoomType.dining ? target * roomy : target);
   final size = k < 1 ? k : math.max(0.4, 1 - (k - 1.3).clamp(0, 9) * 0.45);
   final aspect = math.max(r.w, r.d) / math.min(r.w, r.d);
-  final limit = r.type == RoomType.bath || r.type == RoomType.balcony || r.type == RoomType.dressing ? 2.2 : 1.6;
-  final shape = r.type == RoomType.balcony ? 1.0 : (1 - (aspect - limit).clamp(0, 2) * 0.5).toDouble();
+  final limit = r.type == RoomType.sitout ? 4.0 : r.type == RoomType.utility || r.type == RoomType.bath || r.type == RoomType.balcony || r.type == RoomType.dressing ? 2.2 : 1.6;
+  final shape = r.type.openAir ? 1.0 : (1 - (aspect - limit).clamp(0, 2) * 0.5).toDouble();
   return size * shape;
 }
 
@@ -444,7 +507,7 @@ double _floorQuality(List<Room> rooms) {
   for (final r in rooms) {
     if (r.type == RoomType.passage || r.type == RoomType.stair) continue;
     final w = r.type.habitable ? 2.0 : 1.0;
-    sum += _fitness(r) * w;
+    sum += fitness(r) * w;
     weight += w;
   }
   return sum / weight * 20;
@@ -452,7 +515,7 @@ double _floorQuality(List<Room> rooms) {
 
 List<List<Room>> _mirror(List<List<Room>> floors, double w) => [
       for (final f in floors)
-        [for (final r in f) Room(r.id, r.type, w - r.x - r.w, r.y, r.w, r.d, owner: r.owner)],
+        [for (final r in f) Room(r.id, r.type, w - r.x - r.w, r.y, r.w, r.d, owner: r.owner, side: r.side == null ? null : r.side!.isOdd ? 4 - r.side! : r.side)],
     ];
 
 /// Share of the building where two plans put a different kind of room.
@@ -487,7 +550,7 @@ double bearingOf(double dx, double dy, Facing facing) {
 /// Preferred bearings for each room in common Vastu guidance.
 const _vastuBest = {
   RoomType.kitchen: [135.0, 315.0], RoomType.pooja: [45.0], RoomType.living: [45.0, 0.0, 90.0],
-  RoomType.bath: [315.0, 270.0], RoomType.stair: [225.0, 180.0, 270.0],
+  RoomType.bath: [315.0, 270.0, 180.0], RoomType.dining: [270.0, 90.0], RoomType.stair: [225.0, 180.0, 270.0],
 };
 
 double _angleGap(double a, double b) => ((a - b + 540) % 360 - 180).abs();
@@ -495,6 +558,7 @@ double _angleGap(double a, double b) => ((a - b + 540) % 360 - 180).abs();
 Score _score(Brief b, List<List<Room>> floors, double w, double d) {
   var fit = 0.0, fitWeight = 0.0, lit = 0.0, litWeight = 0.0, moving = 0.0, total = 0.0;
   var vastu = 0.0, vastuWeight = 0.0;
+  final roomy = roominess(b);
   for (final rooms in floors) {
     Room? master;
     for (final r in rooms) {
@@ -505,12 +569,12 @@ Score _score(Brief b, List<List<Room>> floors, double w, double d) {
       if (r.type == RoomType.passage) moving += r.area;
       if (r.type != RoomType.passage && r.type != RoomType.stair) {
         final k = r.type.habitable ? 2.0 : 1.0;
-        fit += _fitness(r) * k;
+        fit += fitness(r, roomy) * k;
         fitWeight += k;
       }
       if (r.type.habitable) {
         final sides = [r.x <= 0 && !b.noWindowsLeft, r.right >= w && !b.noWindowsRight, r.y <= 0, r.front >= d].where((e) => e).length;
-        final viaBalcony = rooms.any((o) => o.type == RoomType.balcony && o.y == r.front && o.x < r.right && o.right > r.x);
+        final viaBalcony = rooms.any((o) => o.type.openAir && o.y == r.front && o.x < r.right && o.right > r.x);
         lit += (sides + (viaBalcony ? 1 : 0)) >= 2 ? 1 : (sides + (viaBalcony ? 1 : 0)) == 1 ? 0.8 : 0;
         litWeight++;
       }
@@ -524,12 +588,13 @@ Score _score(Brief b, List<List<Room>> floors, double w, double d) {
       }
     }
   }
-  final space = 100 * fit / fitWeight, light = 100 * lit / litWeight;
-  final flow = (100 - 100 * (moving / total - 0.06).clamp(0, 1) * 3).clamp(0, 100).toDouble();
+  final space = fitWeight == 0 ? 0.0 : 100 * fit / fitWeight, light = litWeight == 0 ? 0.0 : 100 * lit / litWeight;
+  final short = (100 - 100 * (moving / math.max(total, 1) - 0.06).clamp(0, 1) * 3).clamp(0, 100).toDouble();
+  final flow = short * .3 + familyScore(b, floors, 0, 0, w, d) * .7;
   final v = vastuWeight == 0 ? 0.0 : 100 * vastu / vastuWeight;
   // Dark bedrooms and living rooms are only offered when nothing better fits.
   final dark = (b.noWindowsLeft || b.noWindowsRight) ? (100 - light) * .5 : 0.0;
-  final sum = -dark + (b.vastu ? space * .4 + light * .2 + flow * .15 + v * .25 : space * .52 + light * .28 + flow * .2);
+  final sum = -dark + (b.vastu ? space * .3 + light * .15 + flow * .35 + v * .2 : space * .38 + light * .2 + flow * .42);
   return Score(space: space.round(), light: light.round(), flow: flow.round(), vastu: v.round(), total: math.max(0, sum.round()));
 }
 
@@ -544,8 +609,8 @@ HomePlan _finish(Brief b, List<List<Room>> floors, double w, double d, bool yard
   final by = b.isFlat ? 0.0 : _half(b.openBack);
   final out = <FloorPlan>[];
   for (final (level, rooms) in floors.indexed) {
-    final moved = [for (final r in rooms) Room(r.id, r.type, r.x + bx, r.y + by, r.w, r.d, owner: r.owner)];
-    _name(moved, b);
+    final moved = [for (final r in rooms) Room(r.id, r.type, r.x + bx, r.y + by, r.w, r.d, owner: r.owner, side: r.side)];
+    nameRooms(moved);
     final floor = FloorPlan(level, moved);
     buildWalls(floor, b);
     furnish(floor);
@@ -554,7 +619,7 @@ HomePlan _finish(Brief b, List<List<Room>> floors, double w, double d, bool yard
   return HomePlan(b, out, score, title, bx: bx, by: by, bw: w, bd: d, carInYard: yard);
 }
 
-void _name(List<Room> rooms, Brief b) {
+void nameRooms(List<Room> rooms) {
   final beds = rooms.where((r) => r.type == RoomType.bedroom).toList()
     ..sort((p, q) {
       int own(Room r) => rooms.any((o) => o.owner == r.id && o.type == RoomType.bath) ? 1 : 0;
@@ -564,21 +629,17 @@ void _name(List<Room> rooms, Brief b) {
   for (final (i, r) in beds.indexed) {
     r.name = i == 0 && beds.length > 1 ? 'Master bedroom' : beds.length <= 2 ? 'Bedroom' : 'Bedroom ${i + 1}';
   }
+  var studies = 0;
   for (final r in rooms) {
     if (r.type == RoomType.bedroom) continue;
     r.name = switch (r.type) {
-      RoomType.living => math.max(r.w, r.d) >= 16 && r.area >= 200 ? 'Living & dining' : 'Living',
-      RoomType.lounge => 'Family lounge',
-      RoomType.kitchen => 'Kitchen',
+      RoomType.living => !rooms.any((o) => o.type == RoomType.dining) && r.area >= 200 ? 'Living & dining' : 'Living',
       RoomType.bath => r.owner == null ? 'Common bath' : 'Attached bath',
-      RoomType.passage => 'Passage',
-      RoomType.stair => 'Stairs',
-      RoomType.parking => 'Parking',
-      RoomType.balcony => 'Balcony',
+      RoomType.study when studies++ > 0 => 'Multipurpose room',
+      RoomType.passage => r.area < 45 ? 'Lobby' : 'Passage',
+      RoomType.balcony => r.w >= 9 && r.d >= 9 ? 'Open terrace' : 'Balcony',
       RoomType.pooja => 'Pooja',
-      RoomType.study => 'Study',
-      RoomType.dressing => 'Dressing',
-      _ => 'Store',
+      _ => r.type.label,
     };
   }
 }

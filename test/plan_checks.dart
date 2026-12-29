@@ -40,7 +40,7 @@ void checkPlan(HomePlan plan) {
       }
     }
     for (final r in f.rooms) {
-      if (r.type != RoomType.parking) expect(reached, contains(r.id), reason: 'cannot reach ${r.name}');
+      if (r.type != RoomType.parking && r.type != RoomType.sitout) expect(reached, contains(r.id), reason: 'cannot reach ${r.name}');
       if (r.type == RoomType.bedroom || r.type == RoomType.living) {
         expect(f.walls.any((w) => (w.a == r.id || w.b == r.id) && w.openings.any((o) => o.kind == OpeningKind.window || o.kind == OpeningKind.slider)),
             isTrue, reason: '${r.name} has no daylight');

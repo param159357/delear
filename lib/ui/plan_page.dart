@@ -6,6 +6,8 @@ import '../data/app.dart';
 import '../data/project_store.dart';
 import 'cost_sheet.dart';
 import 'edit_page.dart';
+import 'engine.dart';
+import 'pictures.dart';
 import 'plan_painter.dart';
 import 'pro_page.dart';
 import 'report.dart';
@@ -15,10 +17,13 @@ import 'viewer_page.dart';
 
 /// The 2D plan of one design, with the way into 3D.
 class PlanPage extends StatefulWidget {
-  const PlanPage({super.key, required this.app, required this.plan, this.projectId});
+  const PlanPage({super.key, required this.app, required this.plan, this.projectId, this.keep = false});
   final App app;
   final HomePlan plan;
   final String? projectId;
+
+  /// Saves the design as soon as it is shown.
+  final bool keep;
 
   @override
   State<PlanPage> createState() => _PlanPageState();
@@ -26,7 +31,13 @@ class PlanPage extends StatefulWidget {
 
 class _PlanPageState extends State<PlanPage> {
   int _level = 0;
-  bool _busy = false;
+  bool _busy = false, _picture = Engine.available;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.keep) WidgetsBinding.instance.addPostFrameCallback((_) => _keep());
+  }
   late HomePlan _plan = widget.plan;
   late String? _id = widget.projectId;
   late HomeStyle _style = _store.byId(_id ?? '')?.style ?? widget.plan.brief.style;
@@ -62,10 +73,22 @@ class _PlanPageState extends State<PlanPage> {
     }
   }
 
+  String get _title {
+    final b = _plan.brief;
+    return b.bedrooms == 0 ? 'My ${b.isFlat ? 'flat' : 'house'}' : '${b.bedrooms} BHK ${b.isFlat ? 'flat' : 'house'}';
+  }
+
+  /// Work done by hand is never left unsaved.
+  Future<void> _keep() async {
+    final saved = _saved, now = DateTime.now();
+    if (saved != null) return _write(saved.copyWith(plan: _plan, style: _style));
+    await _write(Project(id: '${now.microsecondsSinceEpoch}', name: _title, plan: _plan, savedAt: now, style: _style));
+    if (mounted && _saved != null) _tell('Saved to My designs');
+  }
+
   Future<void> _save() async {
     if (!await _allowed() || !mounted) return;
-    final b = _plan.brief;
-    final field = TextEditingController(text: '${b.bedrooms} BHK ${b.isFlat ? 'flat' : 'house'}');
+    final field = TextEditingController(text: _title);
     final name = await showDialog<String>(
       context: context,
       builder: (c) => AlertDialog(
@@ -85,27 +108,34 @@ class _PlanPageState extends State<PlanPage> {
 
   Future<void> _edit() async {
     if (!await _allowed() || !mounted) return;
-    final next = await Navigator.push(context, MaterialPageRoute<HomePlan>(builder: (_) => EditPage(plan: _plan, level: _level, metric: _store.metric)));
+    final next = await Navigator.push(context, MaterialPageRoute<HomePlan>(builder: (_) => EditPage(app: widget.app, plan: _plan, level: _level)));
     if (next == null || identical(next, _plan)) return;
-    setState(() => _plan = next);
-    final saved = _saved;
-    if (saved != null) await _write(saved.copyWith(plan: next));
+    setState(() {
+      _plan = next;
+      _level = _level.clamp(0, next.floors.length - 1);
+    });
+    await _keep();
   }
 
   Future<void> _open3d() async {
     if (!await _allowed() || !mounted) return;
-    final style = await Navigator.push(context, MaterialPageRoute<HomeStyle>(builder: (_) => ViewerPage(plan: _plan, style: _style)));
-    if (style == null || style == _style) return;
-    _style = style;
-    final saved = _saved;
-    if (saved != null) await _write(saved.copyWith(style: style));
+    final back = await Navigator.push(
+        context, MaterialPageRoute<({HomePlan plan, HomeStyle style})>(builder: (_) => ViewerPage(app: widget.app, plan: _plan, style: _style)));
+    if (back == null) return;
+    final edited = !identical(back.plan, _plan), restyled = back.style != _style;
+    setState(() {
+      _plan = back.plan;
+      _style = back.style;
+      _level = _level.clamp(0, _plan.floors.length - 1);
+    });
+    if (edited || restyled && _saved != null) await _keep();
   }
 
   Future<void> _share() async {
     if (!await _allowed() || !mounted) return;
     setState(() => _busy = true);
     try {
-      final pdf = await buildReport(_plan, _saved?.name ?? _plan.title, metric: _store.metric);
+      final pdf = await buildReport(_plan, _saved?.name ?? _plan.title, unit: _store.unit);
       await SharePlus.instance.share(ShareParams(files: [XFile.fromData(pdf, mimeType: 'application/pdf')], fileNameOverrides: const ['home-plan.pdf']));
     } catch (e) {
       debugPrint('PDF failed: $e');
@@ -126,6 +156,8 @@ class _PlanPageState extends State<PlanPage> {
             Text('${_plan.score.total}/100', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
             const SizedBox(height: 12),
             ScoreBars(_plan),
+            const SizedBox(height: 10),
+            Highlights(_plan, count: 6),
             const SizedBox(height: 14),
             if (dark.isNotEmpty) ...[
               Text('No window: ${dark.join(', ')}. Ask your architect about a light shaft there.', style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -140,29 +172,44 @@ class _PlanPageState extends State<PlanPage> {
 
   @override
   Widget build(BuildContext context) {
-    final p = _plan, metric = _store.metric;
+    final p = _plan, unit = _store.unit;
     return Scaffold(
       appBar: AppBar(title: Text(_saved?.name ?? p.title), actions: [
         IconButton(tooltip: 'Scores', icon: const Icon(Icons.insights_outlined), onPressed: _scores),
         IconButton(tooltip: 'Share as PDF', icon: const Icon(Icons.share_outlined), onPressed: _busy ? null : _share),
         if (_saved == null) IconButton(tooltip: 'Save design', icon: const Icon(Icons.bookmark_add_outlined), onPressed: _save),
       ]),
-      body: Column(children: [
+      body: PictureStudio(
+        app: widget.app,
+        child: Column(children: [
+        if (Engine.available)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: const [ButtonSegment(value: true, label: Text('Furnished view')), ButtonSegment(value: false, label: Text('2D plan'))],
+              selected: {_picture},
+              onSelectionChanged: (v) => setState(() => _picture = v.first),
+            ),
+          ),
         if (p.floors.length > 1) FloorPicker(count: p.floors.length, level: _level, onChanged: (v) => setState(() => _level = v)),
         Expanded(
           child: InteractiveViewer(
             maxScale: 6,
             child: Semantics(
-              label: 'Floor plan: ${[for (final r in p.floors[_level].rooms) '${r.name} ${length(r.w - .5, metric: metric)} by ${length(r.d - .5, metric: metric)}'].join(', ')}',
+              label: 'Floor plan: ${[for (final r in p.floors[_level].rooms) '${r.name} ${length(r.w - .5, unit: unit)} by ${length(r.d - .5, unit: unit)}'].join(', ')}',
               child: Padding(
                 padding: const EdgeInsets.all(8),
-                child: CustomPaint(size: Size.infinite, painter: PlanPainter(p, _level, metric: metric)),
+                child: _picture
+                    ? FloorView(app: widget.app, plan: p, level: _level, style: _style)
+                    : CustomPaint(size: Size.infinite, painter: PlanPainter(p, _level, unit: unit)),
               ),
             ),
           ),
         ),
-        Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 0), child: CostBar(plan: p, metric: metric)),
-      ]),
+        Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 0), child: CostBar(plan: p, unit: unit)),
+        ]),
+      ),
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),

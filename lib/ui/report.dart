@@ -25,12 +25,12 @@ const _page = Size(595, 842), _sharp = 2.6;
 
 /// An A4 PDF with a page for each floor. Pages are drawn by Flutter, so names
 /// in any Indian script come out right.
-Future<Uint8List> buildReport(HomePlan plan, String name, {required bool metric}) async {
+Future<Uint8List> buildReport(HomePlan plan, String name, {required Unit unit}) async {
   final doc = pw.Document(title: name, creator: 'Delear');
   for (var level = 0; level < plan.floors.length; level++) {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder)..scale(_sharp);
-    _drawPage(canvas, plan, level, name, metric);
+    _drawPage(canvas, plan, level, name, unit);
     final w = (_page.width * _sharp).round(), h = (_page.height * _sharp).round();
     final picture = recorder.endRecording(), image = await picture.toImage(w, h);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -45,7 +45,7 @@ Future<Uint8List> buildReport(HomePlan plan, String name, {required bool metric}
   return doc.save();
 }
 
-void _drawPage(Canvas canvas, HomePlan plan, int level, String name, bool metric) {
+void _drawPage(Canvas canvas, HomePlan plan, int level, String name, Unit unit) {
   canvas.drawRect(Offset.zero & _page, Paint()..color = Colors.white);
   double text(String t, double x, double y, double size, {FontWeight weight = FontWeight.w400, double width = 515, bool right = false}) {
     final p = TextPainter(
@@ -61,8 +61,8 @@ void _drawPage(Canvas canvas, HomePlan plan, int level, String name, bool metric
 
   final b = plan.brief, floor = plan.floors[level];
   final title = text(name, 40, 34, 22, weight: FontWeight.w700);
-  final about = text('${b.isFlat ? 'Flat' : 'Plot'} ${length(b.width, metric: metric)} × ${length(b.depth, metric: metric)}, ${b.bedrooms} BHK, '
-      '${b.facing.label.toLowerCase()} facing, ${areaText(plan.builtArea, metric: metric)} built', 40, 38 + title, 11);
+  final about = text('${b.isFlat ? 'Flat' : 'Plot'} ${length(b.width, unit: unit)} × ${length(b.depth, unit: unit)}, ${b.bedrooms} BHK, '
+      '${b.facing.label.toLowerCase()} facing, ${areaText(plan.builtArea, unit: unit)} built', 40, 38 + title, 11);
   final below = 38 + title + about;
   if (plan.floors.length > 1) text(level == 0 ? 'Ground floor' : 'Floor $level', 40, below + 4, 14, weight: FontWeight.w700);
 
@@ -70,13 +70,13 @@ void _drawPage(Canvas canvas, HomePlan plan, int level, String name, bool metric
   final rows = (rooms.length / 2).ceil(), table = 760.0 - rows * 17, top = below + 26;
   canvas.save();
   canvas.translate(30, top);
-  PlanPainter(plan, level, metric: metric).paint(canvas, Size(_page.width - 60, table - top - 14));
+  PlanPainter(plan, level, unit: unit).paint(canvas, Size(_page.width - 60, table - top - 14));
   canvas.restore();
 
   for (final (i, r) in rooms.indexed) {
     final x = i < rows ? 40.0 : 310.0, y = table + (i % rows) * 17;
     text(r.name, x, y, 10, weight: FontWeight.w600, width: 125);
-    text('${length(r.w - .5, metric: metric)} × ${length(r.d - .5, metric: metric)}', x + 125, y, 10, width: 120, right: true);
+    text('${length(r.w - .5, unit: unit)} × ${length(r.d - .5, unit: unit)}', x + 125, y, 10, width: 120, right: true);
   }
   final dark = darkRooms(plan);
   text('${dark.isEmpty ? '' : 'No window: ${dark.join(', ')}. '}$disclaimer', 40, 778, 9);

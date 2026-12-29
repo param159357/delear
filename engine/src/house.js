@@ -1,70 +1,130 @@
 import * as THREE from 'three';
 import { Kit, curtain } from './kit.js';
-import { loadModel, loadTree } from './packs.js';
-import { addFurniture, WALK_OVER } from './furniture.js';
-import { buildTop, doorCanopy, featureBay, windowTrim } from './facade.js';
+import { loadModel } from './packs.js';
+import { prepareSurfaces } from './surfaces.js';
+import { buildItem, itemModels, tallness, WALK_OVER } from './furniture.js';
+import { buildTop, doorCanopy, featureBay, isTerrace, windowTrim } from './facade.js';
 
 export const FT = 0.3048;
 export const STOREY = 10; // feet, floor to floor
-const WALL_TOP = 9.5, EXT = 0.5, INT = 0.4;
+const WALL_TOP = 9.5, CUT = 5, EXT = 0.5, INT = 0.4;
 const FLOOR_OF = {
   living: 'floorTile', lounge: 'floorTile', kitchen: 'floorTile', bedroom: 'floorWood', study: 'floorWood', dressing: 'floorWood',
-  passage: 'floorTile', bath: 'bathFloor', pooja: 'counter', store: 'floorTile', balcony: 'outside2', parking: 'paving',
+  dining: 'floorTile', utility: 'bathFloor', sitout: 'paving', passage: 'floorTile', bath: 'bathFloor', pooja: 'counter', store: 'floorTile', balcony: 'outside2', parking: 'paving',
 };
+
+const isOpen = (r) => !r || r.type === 'parking' || r.type === 'balcony' || r.type === 'sitout';
+
+const library = {};
+async function ready(kits, extra = []) {
+  // Everything is laid out first, so only the models in use are loaded.
+  const names = new Set([...kits.flatMap((k) => k.models.map((m) => m.name)), ...extra]);
+  await Promise.all([...names].map(async (n) => (library[n] ??= await loadModel(n))));
+}
 
 /** Builds all geometry, plus what the walkthrough needs to stop at walls. */
 export async function buildHouse(plan, materials) {
-  const floors = plan.floors.map((floor, i) => buildFloor(plan, floor, i, materials));
-  const site = buildSite(plan, materials), roof = buildRoof(plan, materials);
-  // Everything is laid out first, so only the models in use are loaded.
-  const kits = [...floors.flatMap((f) => [f.body, f.ceiling]), site.kit, roof];
-  const names = [...new Set(kits.flatMap((k) => k.models.map((m) => m.name)))], library = {};
-  await Promise.all(names.map(async (n) => (library[n] = await loadModel(n))));
-  const root = new THREE.Group();
-  // Trees are cut-out photos that turn to face the viewer.
-  const trees = new THREE.Group();
-  if (site.trees) {
-    const t = await loadTree();
-    materials.tree.map = t.map;
-    for (const [x, z, h, y = -0.75] of site.trees) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(h * t.ratio * FT, h * FT).translate(0, (h / 2 - 0.3) * FT, 0), materials.tree);
-      m.position.set(x * FT, y * FT, z * FT);
-      m.castShadow = true;
-      trees.add(m);
-    }
-    root.add(trees);
+  await prepareSurfaces(plan, materials);
+  const house = { root: new THREE.Group(), floors: [], materials };
+  for (let i = 0; i < plan.floors.length; i++) {
+    house.floors.push({ items: [], keys: [] });
+    await buildShell(house, plan, i);
+    await placeItems(house, plan, i);
   }
-  const done = (kit) => {
-    const g = kit.build(library);
-    root.add(g);
-    return g;
-  };
-  return {
-    root,
-    floors: floors.map((f) => ({ ...f, body: done(f.body), ceiling: done(f.ceiling) })),
-    site: done(site.kit),
-    roof: done(roof),
-    yard: site.solids,
-    trees,
-  };
+  await buildAround(house, plan);
+  return house;
 }
 
-function solidParts(wall) {
+function put(house, holder, name, kit) {
+  const old = holder[name];
+  if (old) {
+    house.root.remove(old);
+    old.traverse((o) => (o.isInstancedMesh ? o.dispose() : o.geometry?.dispose()));
+  }
+  holder[name] = kit.build(library);
+  house.root.add(holder[name]);
+}
+
+/** Roof, garden, gate and road. */
+export async function buildAround(house, plan) {
+  const site = buildSite(plan, house.materials), roof = buildRoof(plan, house.materials);
+  await ready([site.kit, roof]);
+  put(house, house, 'site', site.kit);
+  put(house, house, 'roof', roof);
+  house.yard = site.solids;
+}
+
+/** Walls, floors, stairs and ceilings of one storey, whole and cut low. */
+export async function buildShell(house, plan, i) {
+  const f = house.floors[i], full = layShell(plan, i, house.materials, false), low = layShell(plan, i, house.materials, true);
+  await ready([full.body, full.ceiling, low.body]);
+  put(house, f, 'body', full.body);
+  put(house, f, 'ceiling', full.ceiling);
+  put(house, f, 'low', low.body);
+  f.walls = full.solids;
+  f.rooms = plan.floors[i].rooms;
+  f.links = linkRooms(plan.floors[i]);
+}
+
+/** Furniture stands apart from the shell, so each piece can move by itself. */
+export async function placeItems(house, plan, i) {
+  const f = house.floors[i], list = plan.floors[i].furniture, keys = list.map((o) => JSON.stringify(o));
+  await ready([], list.flatMap(itemModels));
+  const spare = new Map();
+  f.items.forEach((g, n) => (spare.has(f.keys[n]) ? spare.get(f.keys[n]).push(g) : spare.set(f.keys[n], [g])));
+  f.items = list.map((o, n) => {
+    const same = spare.get(keys[n])?.pop();
+    const g = same ?? buildItem(o, house.materials, library);
+    if (!same) house.root.add(g);
+    g.position.set(o.x * FT, i * STOREY * FT, o.y * FT);
+    g.rotation.y = (o.turn * Math.PI) / 2;
+    g.userData.index = n;
+    g.userData.room = f.rooms.find((r) => o.x >= r.x && o.x <= r.x + r.w && o.y >= r.y && o.y <= r.y + r.d)?.id;
+    return g;
+  });
+  for (const l of spare.values()) for (const g of l) house.root.remove(g); // geometry is shared, so kept
+  f.keys = keys;
+  f.solids = [...f.walls];
+  for (const o of list) {
+    if (WALK_OVER.has(o.type)) continue;
+    const sx = o.turn % 2 ? o.d : o.w, sz = o.turn % 2 ? o.w : o.d;
+    f.solids.push([o.x - sx / 2, o.y - sz / 2, o.x + sx / 2, o.y + sz / 2]);
+  }
+}
+
+/** Which rooms can be seen into from which: 0 through an open edge, 1 through a door. */
+function linkRooms(floor) {
+  const links = new Map(floor.rooms.map((r) => [r.id, []]));
+  const over = (a0, a1, b0, b1) => Math.min(a1, b1) - Math.max(a0, b0);
+  floor.rooms.forEach((a, i) => floor.rooms.slice(i + 1).forEach((b) => {
+    const x = over(a.x, a.x + a.w, b.x, b.x + b.w), z = over(a.y, a.y + a.d, b.y, b.y + b.d);
+    if (Math.min(x, z) < -0.01 || Math.max(x, z) < 0.5) return;
+    const between = floor.walls.filter((w) => (w.a === a.id && w.b === b.id) || (w.a === b.id && w.b === a.id));
+    const cost = !between.length || between.some((w) => w.kind === 'rail') ? 0 : between.some((w) => w.openings.length) ? 1 : null;
+    if (cost === null) return;
+    links.get(a.id).push([b.id, cost]);
+    links.get(b.id).push([a.id, cost]);
+  }));
+  return links;
+}
+
+function solidParts(wall, top) {
   // The wall with its openings cut out: [from, to, bottom, top].
   const parts = [];
   let at = 0;
   const len = wall.to - wall.from;
   for (const o of [...wall.openings].sort((a, b) => a.from - b.from)) {
-    if (o.from > at) parts.push([at, o.from, 0, WALL_TOP]);
-    if (o.sill > 0) parts.push([o.from, o.to, 0, o.sill]);
-    parts.push([o.from, o.to, o.head, WALL_TOP]);
+    if (o.from > at) parts.push([at, o.from, 0, top]);
+    if (o.sill > 0) parts.push([o.from, o.to, 0, Math.min(o.sill, top)]);
+    if (o.head < top) parts.push([o.from, o.to, o.head, top]);
     at = o.to;
   }
-  if (at < len) parts.push([at, len, 0, WALL_TOP]);
+  if (at < len) parts.push([at, len, 0, top]);
   return parts;
 }
 
-function buildFloor(plan, floor, index, materials) {
+function layShell(plan, index, materials, low) {
+  const floor = plan.floors[index];
   const k = new Kit(materials), top = new Kit(materials);
   const y0 = index * STOREY, rooms = new Map(floor.rooms.map((r) => [r.id, r]));
   const solids = [];
@@ -74,16 +134,17 @@ function buildFloor(plan, floor, index, materials) {
     const cx = r.x + r.w / 2, cz = r.y + r.d / 2;
     if (r.type === 'stair') {
       if (index === 0) k.at(0, 0, 0).box('floorTile', cx, y0 - 0.4, cz, r.w, 0.4, r.d);
-      if (!last) addStairs(k, floor, r, y0);
+      if (!last) addStairs(k, floor, r, y0, low);
       if (index > 0 && last) stairRail(k, floor, r, y0);
     } else {
-      k.at(0, 0, 0).box(FLOOR_OF[r.type] ?? 'floorTile', cx, y0 - 0.1, cz, r.w, 0.1, r.d);
+      k.at(0, 0, 0).box(surfaceName(r.floor) ?? FLOOR_OF[r.type] ?? 'floorTile', cx, y0 - 0.1, cz, r.w, 0.1, r.d);
       k.box('concrete', cx, y0 - 0.5, cz, r.w, 0.4, r.d);
     }
     if (r.type === 'stair' && !last) continue;
+    if (low || isTerrace(r) && (last || !plan.floors[index + 1].rooms.some((o) => r.x + r.w / 2 > o.x && r.x + r.w / 2 < o.x + o.w && r.y + r.d / 2 > o.y && r.y + r.d / 2 < o.y + o.d))) continue;
     if (r.type !== 'balcony' || !last) top.at(0, 0, 0).box('ceiling', cx, y0 + WALL_TOP - 0.06, cz, r.w, 0.05, r.d);
-    if (['balcony', 'stair', 'parking'].includes(r.type)) continue;
-    const fan = ['living', 'lounge', 'bedroom', 'study'].includes(r.type);
+    if (['balcony', 'stair', 'parking', 'sitout'].includes(r.type)) continue;
+    const fan = ['living', 'lounge', 'bedroom', 'study', 'dining'].includes(r.type);
     if (fan && Math.min(r.w, r.d) > 8) {
       falseCeiling(top, r, y0);
       top.at(cx, y0, cz).model('fan', 0, WALL_TOP - 1.72, 0, { turn: cx });
@@ -91,24 +152,15 @@ function buildFloor(plan, floor, index, materials) {
       top.at(0, 0, 0).cyl('ceramic', cx, y0 + WALL_TOP - 0.13, cz, 0.34, 0.07, 0.34, 32).cyl('lamp', cx, y0 + WALL_TOP - 0.14, cz, 0.28, 0.05, 0.28, 32);
     }
   }
-  for (const f of floor.furniture) {
-    if (f.type === 'dining') top.at(f.x, y0, f.y).model('pendant', 0, WALL_TOP - 2.65, 0, { height: 2.62 });
-  }
 
   const bay = plan.kind === 'flat' ? null : featureBay(plan), front = plan.building.y + plan.building.d;
   for (const w of floor.walls) {
     const clad = bay && !w.vertical && w.to > bay[0] + 0.1 && w.from < bay[1] - 0.1 && w.at > front - 8;
-    addWall(k, w, rooms, y0, solids, clad ? 'feature' : 'outside');
+    addWall(k, w, rooms, y0, solids, clad ? 'feature' : 'outside', low ? CUT : WALL_TOP);
   }
-  if (index === 0 || floor.rooms.some((r) => r.type === 'balcony')) addPillars(k, floor, y0, solids);
+  if (!low) addPillars(k, floor, y0, solids);
 
-  for (const f of floor.furniture) {
-    addFurniture(k, f, y0);
-    if (WALK_OVER.has(f.type)) continue;
-    const sx = f.turn % 2 ? f.d : f.w, sz = f.turn % 2 ? f.w : f.d;
-    solids.push([f.x - sx / 2, f.y - sz / 2, f.x + sx / 2, f.y + sz / 2]);
-  }
-  return { body: k, ceiling: top, solids, rooms: floor.rooms };
+  return { body: k, ceiling: top, solids };
 }
 
 /** A dropped border with a warm light cove and small spotlights. */
@@ -128,7 +180,8 @@ function falseCeiling(k, r, y0) {
   }
 }
 
-function addWall(k, w, rooms, y0, solids, cover) {
+function addWall(k, w, rooms, y0, solids, cover, top) {
+  const low = top < WALL_TOP;
   const len = w.to - w.from;
   // Local x runs along the wall and +z faces room b (vertical walls: room b is at +x).
   const place = () => (w.vertical ? k.at(w.at, y0, w.from, 1) : k.at(w.from, y0, w.at, 0));
@@ -147,16 +200,20 @@ function addWall(k, w, rooms, y0, solids, cover) {
   }
 
   const thick = w.kind === 'external' ? EXT : INT;
-  const open = (r) => !r || r.type === 'parking' || r.type === 'balcony';
-  for (const [s, e, lo, hi] of solidParts(w)) {
+  for (const [s, e, lo, hi] of solidParts(w, top)) {
     // Ends run past the corner so perpendicular walls close up.
     const from = s === 0 ? -thick / 2 + 0.01 : s, to = e === len ? len + thick / 2 - 0.01 : e;
     k.box('wall', X((from + to) / 2), lo, 0, to - from, hi - lo, thick);
+    // The cut edge of a low wall is dark, as on an architect's model.
+    if (low && hi === top) k.box('cap', X((from + to) / 2), hi, 0, to - from, 0.03, thick);
     for (const [room, dir] of [[a, -1], [b, 1]]) {
       const z = dir * (thick / 2);
-      if (open(room) && w.kind === 'external') {
+      if (isOpen(room) && w.kind === 'external') {
         const grow = room ? 0 : 0.14;
         k.box(dir === 1 ? cover : 'outside', X((from + to) / 2), lo === 0 ? -0.5 : lo, z + dir * 0.07, to - from + (s === 0 ? grow : 0) + (e === len ? grow : 0), hi - lo + (lo === 0 ? 0.5 : 0) + (hi === WALL_TOP ? 0.5 : 0), 0.14);
+      } else if (room?.walls) {
+        k.box(surfaceName(room.walls), X((s + e) / 2), lo, z + dir * 0.02, e - s, hi - lo, 0.04);
+        if (lo === 0 && room.type !== 'bath') k.box('skirting', X((s + e) / 2), 0, z + dir * 0.05, e - s, 0.32, 0.06);
       } else if (room?.type === 'bath') {
         if (lo < 7) k.box('bathTile', X((s + e) / 2), lo, z + dir * 0.02, e - s, Math.min(hi, 7.5) - lo, 0.04);
       } else if (lo === 0) {
@@ -167,11 +224,11 @@ function addWall(k, w, rooms, y0, solids, cover) {
   }
   for (const o of w.openings) {
     if (o.kind === 'window') solid(o.from, o.to, thick / 2);
-    addOpening(k, o, X, thick, a, b, w.kind === 'external');
+    if (o.sill < top) addOpening(k, low ? { ...o, head: Math.min(o.head, top) } : o, X, thick, a, b, w.kind === 'external', low);
   }
 }
 
-function addOpening(k, o, X, thick, a, b, external) {
+function addOpening(k, o, X, thick, a, b, external, low) {
   const mid = X((o.from + o.to) / 2), w = o.to - o.from, h = o.head - o.sill;
   const frame = o.kind === 'window' || o.kind === 'slider' ? 'dark' : 'wood';
   if (o.kind === 'archway') return;
@@ -179,15 +236,15 @@ function addOpening(k, o, X, thick, a, b, external) {
   for (const s of [o.from + t / 2, o.to - t / 2]) k.box(frame, X(s), o.sill, 0, t, h, deep);
   k.box(frame, mid, o.head - t, 0, w, t, deep);
 
-  const outsideDir = !a || a.type === 'balcony' ? -1 : 1;
+  const outsideDir = isOpen(a) ? -1 : 1, free = !a || !b;
   if (o.kind === 'window') {
-    k.box(frame, mid, o.sill, 0, w, t, thick).box('glass', mid, o.sill, 0, w - 0.2, h, 0.04);
+    k.box(frame, mid, o.sill, 0, w, t, thick).box('glass', mid, o.sill + 0.02, 0, w - 0.2, h - 0.06, 0.04);
     if (w > 2.5) k.box(frame, mid, o.sill, 0, 0.1, h, 0.14);
     k.box('counter', mid, o.sill - 0.1, -outsideDir * (thick / 2 + 0.03), w + 0.1, 0.1, 0.2);
-    if (external) windowTrim(k, mid, w, o.sill, o.head, outsideDir * (thick / 2 + 0.14), outsideDir);
+    if (external && free && !low) windowTrim(k, mid, w, o.sill, o.head, outsideDir * (thick / 2 + 0.14), outsideDir);
   }
-  const inside = a && b ? (a.type === 'balcony' ? b : a) : a ?? b;
-  if ((o.kind === 'window' && w > 3 && ['living', 'lounge', 'bedroom', 'study'].includes(inside.type)) || o.kind === 'slider') {
+  const inside = isOpen(a) ? b : a;
+  if (!low && ((o.kind === 'window' && w > 3 && ['living', 'lounge', 'bedroom', 'study'].includes(inside?.type)) || o.kind === 'slider')) {
     const z = -outsideDir * (thick / 2 + 0.42), low = o.sill < 2 ? 0.1 : o.sill - 0.6;
     k.add('metal', new THREE.CylinderGeometry(0.05, 0.05, w + 1.2, 10), mid, o.head + 0.75, z, 0, 0, Math.PI / 2);
     for (const s of [-1, 1]) {
@@ -207,19 +264,19 @@ function addOpening(k, o, X, thick, a, b, external) {
     const into = o.kind === 'entrance' ? -outsideDir : !b || b.type === 'passage' ? -1 : 1;
     const dw = w - 2 * t, hinge = X(o.from + t);
     k.box('wood', hinge + X(0.07), 0.04, into * (thick / 2 + dw / 2), 0.14, h - 0.2, dw);
-    for (const [lo, tall] of [[0.6, 2.2], [3.3, 3]]) for (const s of [-1, 1]) k.box('wood', hinge + X(0.07 + s * 0.075), lo, into * (thick / 2 + dw / 2), 0.03, tall, dw - 0.9, 0.012);
+    for (const [lo, tall] of [[0.6, 2.2], [3.3, 3]]) for (const s of [-1, 1]) k.box('wood', hinge + X(0.07 + s * 0.075), lo, into * (thick / 2 + dw / 2), 0.03, Math.min(tall, h - 0.5 - lo), dw - 0.9, 0.012);
     for (const s of [-1, 1]) k.box('metal', hinge + X(0.07 + s * 0.12), 3.2, into * (thick / 2 + dw - 0.3), 0.08, 0.1, 0.4);
     if (o.kind === 'entrance' && external) {
-      doorCanopy(k, mid, w, h, outsideDir * (thick / 2 + 0.14), outsideDir);
-      k.box('lamp', mid + w / 2 + 0.6, 5.6, outsideDir * (thick / 2 + 0.25), 0.3, 0.7, 0.3, 0.05);
-      k.box('concrete', mid, -0.5, outsideDir * 1.6, w + 1.4, 0.46, 2.6);
+      if (free && !low) doorCanopy(k, mid, w, h, outsideDir * (thick / 2 + 0.14), outsideDir);
+      if (!low) k.box('lamp', mid + w / 2 + 0.6, 5.6, outsideDir * (thick / 2 + 0.25), 0.3, 0.7, 0.3, 0.05);
+      if (free) k.box('concrete', mid, -0.5, outsideDir * 1.6, w + 1.4, 0.46, 2.6);
     }
   }
 }
 
 function addPillars(k, floor, y0, solids) {
   for (const r of floor.rooms) {
-    if (r.type !== 'parking' && r.type !== 'balcony') continue;
+    if (!isOpen(r) || isTerrace(r)) continue;
     for (const [x, z] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.d], [r.x + r.w, r.y + r.d]]) {
       const walled = floor.walls.some((w) => w.kind !== 'rail' &&
         (w.vertical ? w.at === x && w.from <= z && w.to >= z : w.at === z && w.from <= x && w.to >= x));
@@ -233,12 +290,9 @@ function addPillars(k, floor, y0, solids) {
 // ---- Stairs: two flights with a landing, entered from the passage. ----
 
 export function stairFrame(floor, r) {
-  const p = floor.rooms.find((o) => o.type === 'passage');
-  const over = (a0, a1, b0, b1) => Math.min(a1, b1) - Math.max(a0, b0);
-  const sideways = over(p.y, p.y + p.d, r.y, r.y + r.d) > 0 && (p.x === r.x + r.w || p.x + p.w === r.x);
-  // [run] is the distance in from the passage, [across] the position along it.
+  // [run] is the distance in from the edge the stairs start at, [across] the position along it.
+  const sideways = r.side % 2 === 1, near = r.side < 2;
   const run = sideways ? r.w : r.d, across = sideways ? r.d : r.w;
-  const near = sideways ? p.x > r.x : p.y > r.y; // the passage is on the high side
   const local = (x, z) => {
     const u = sideways ? x - r.x : z - r.y;
     return [near ? run - u : u, sideways ? z - r.y : x - r.x];
@@ -264,7 +318,7 @@ export function stairHeights(s, x, z, storeys) {
   return out;
 }
 
-function addStairs(k, floor, r, y0) {
+function addStairs(k, floor, r, y0, low) {
   const s = stairFrame(floor, r), rise = STOREY / (s.steps * 2), half = s.across / 2;
   k.at(0, 0, 0);
   const slab = (mat, u0, u1, v0, v1, y, h) => {
@@ -276,17 +330,18 @@ function addStairs(k, floor, r, y0) {
     const up = y0 + (i + 1) * rise, down = y0 + STOREY - (i + 1) * rise;
     slab('concrete', u0, u1, 0.3, half - 0.15, up - rise * 1.6, rise * 1.5);
     slab('counter', u0 - 0.08, u1, 0.25, half - 0.12, up - 0.1, 0.12);
+    if (i % 2 === 0) slab('metal', u0 + 0.3, u0 + 0.38, half - 0.24, half - 0.16, up, 2.9);
+    if (low) continue; // only the first flight shows below the cut
     slab('concrete', u0, u1, half + 0.15, s.across - 0.3, down - rise * 1.6, rise * 1.5);
     slab('counter', u0 - 0.08, u1, half + 0.12, s.across - 0.25, down - 0.1, 0.12);
     if (i % 2 === 0) {
-      slab('metal', u0 + 0.3, u0 + 0.38, half - 0.24, half - 0.16, up, 2.9);
       slab('metal', u0 + 0.3, u0 + 0.38, half + 0.16, half + 0.24, down, 2.9);
     }
   }
   slab('counter', s.landing, s.run - 0.2, 0.2, s.across - 0.2, y0 + STOREY / 2 - 0.3, 0.32);
   // Handrails follow each flight.
   const length = Math.hypot(s.landing - s.start, STOREY / 2);
-  for (const [v, from, to] of [[half - 0.2, 0, STOREY / 2], [half + 0.2, STOREY, STOREY / 2]]) {
+  for (const [v, from, to] of [[half - 0.2, 0, STOREY / 2], ...(low ? [] : [[half + 0.2, STOREY, STOREY / 2]])]) {
     const [x0, z0] = s.world(s.start, v), [x1, z1] = s.world(s.landing, v);
     const bar = new THREE.BoxGeometry(0.16, 0.12, length);
     const dir = new THREE.Vector3(x1 - x0, to - from, z1 - z0).normalize();
@@ -305,6 +360,9 @@ function stairRail(k, floor, r, y0) {
 }
 
 // ---- Roof, garden, boundary and road. ----
+
+/** The material name for a room's own paint, tile or photo. */
+const surfaceName = (spec) => (spec ? `s:${JSON.stringify(spec)}` : null);
 
 function buildRoof(plan, materials) {
   const k = new Kit(materials);
@@ -332,9 +390,7 @@ function buildSite(plan, materials) {
       part('wood', deep + 0.1, 0, 0, 0.14, 7, 3.4);
       part('lamp', deep / 2, 0, WALL_TOP - 0.05, 1.2, 0.05, 1.2);
     }
-    const far = [];
-    for (let i = 0; i < 16; i++) far.push([w / 2 + Math.sin(i * 2.4) * (60 + i * 6), d / 2 + Math.cos(i * 2.4) * (60 + i * 6), 30 + (i % 4) * 4, -41.5]);
-    return { kit: k, solids, trees: far };
+    return { kit: k, solids };
   }
   const front = b.y + b.d;
   k.box('grass', w / 2, -1.1, d / 2, w + 900, 0.4, d + 900);
@@ -389,16 +445,7 @@ function buildSite(plan, materials) {
     if (at < w + 0.3) wall(at, d + 0.3, w + 0.3, d + 0.3);
   }
 
-  // Trees along the road and planting in the garden.
-  const trees = [[-13, d - 3, 24], [w + 24, d - 34, 23], [w * 0.3, -20, 26], [w + 17, d * 0.1, 23], [-16, d * 0.2, 25], [w * 0.9, -24, 22], [-34, -30, 27], [w + 38, -34, 26]];
-  // A line of trees behind closes off the view.
-  for (let i = 0; i < 26; i++) trees.push([w / 2 - 170 + i * 14 + Math.sin(i * 7) * 5, -62 - (i % 3) * 14, 26 + ((i * 5) % 9)]);
-  for (const s of [-1, 1]) for (let i = 0; i < 6; i++) trees.push([w / 2 + s * (w / 2 + 62 + (i % 2) * 16), d - 4 - i * 17, 24 + ((i * 7) % 8)]);
-  for (const t of trees) {
-    // Keep planting clear of the neighbours' houses.
-    if (shared[0] && t[0] < b.x && t[0] > b.x - 40 && t[1] < d) t[0] -= 34;
-    if (shared[1] && t[0] > b.x + b.w && t[0] < b.x + b.w + 40 && t[1] < d) t[0] += 34;
-  }
+  // Low planting along the front wall.
   if (d - front >= 4) {
     for (let x = 1.8; x < w - 1; x += 2.6) {
       if (driveX !== null && Math.abs(x - driveX) < 6) continue;
@@ -406,7 +453,7 @@ function buildSite(plan, materials) {
       k.at(x, -0.75, d - 1.4).model(Math.round(x) % 2 ? 'plantA' : 'plantB', 0, 0, 0, { height: 2.6, turn: x });
     }
   }
-  return { kit: k, solids, trees };
+  return { kit: k, solids };
 }
 
 /** The main door: where it is and which way leads in. */
@@ -414,8 +461,22 @@ export function entrance(plan) {
   for (const w of plan.floors[0].walls) {
     const o = w.openings.find((e) => e.kind === 'entrance');
     if (!o) continue;
-    const mid = w.from + (o.from + o.to) / 2, dir = w.a ? -1 : 1;
+    const mid = w.from + (o.from + o.to) / 2, dir = isOpen(plan.floors[0].rooms.find((r) => r.id === w.a)) ? 1 : -1;
     return w.vertical ? { x: w.at, z: mid, dx: dir, dz: 0 } : { x: mid, z: w.at, dx: 0, dz: dir };
   }
   return null;
+}
+
+export { tallness };
+
+/** One storey on its own with its walls cut low, for pictures. */
+export async function buildModel(plan, i, materials) {
+  await prepareSurfaces(plan, materials);
+  const house = { root: new THREE.Group(), floors: [], materials };
+  house.floors[i] = { items: [], keys: [], walls: [], rooms: plan.floors[i].rooms };
+  const kit = layShell(plan, i, materials, true).body;
+  await ready([kit]);
+  put(house, house.floors[i], 'low', kit);
+  await placeItems(house, plan, i);
+  return house;
 }

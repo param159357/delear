@@ -7,9 +7,9 @@ import 'theme.dart';
 
 /// The one-line estimate on the plan page. Opens the details.
 class CostBar extends StatelessWidget {
-  const CostBar({super.key, required this.plan, required this.metric});
+  const CostBar({super.key, required this.plan, required this.unit});
   final HomePlan plan;
-  final bool metric;
+  final Unit unit;
 
   @override
   Widget build(BuildContext context) {
@@ -24,7 +24,7 @@ class CostBar extends StatelessWidget {
           context: context,
           showDragHandle: true,
           isScrollControlled: true,
-          builder: (_) => CostSheet(plan: plan, metric: metric),
+          builder: (_) => CostSheet(plan: plan, unit: unit),
         ),
       ),
     );
@@ -32,9 +32,9 @@ class CostBar extends StatelessWidget {
 }
 
 class CostSheet extends StatefulWidget {
-  const CostSheet({super.key, required this.plan, required this.metric});
+  const CostSheet({super.key, required this.plan, required this.unit});
   final HomePlan plan;
-  final bool metric;
+  final Unit unit;
 
   @override
   State<CostSheet> createState() => _CostSheetState();
@@ -62,7 +62,7 @@ class _CostSheetState extends State<CostSheet> {
           const SizedBox(height: 4),
           Text(rate > 0 ? '${rupees(e.low)} to ${rupees(e.high)}' : 'Enter a rate', style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
           const SizedBox(height: 4),
-          Text('${areaText(e.area, metric: widget.metric)} built area'),
+          Text('${areaText(e.area, unit: widget.unit)} built area'),
           const SizedBox(height: 16),
           SegmentedButton<Finish>(
             showSelectedIcon: false,

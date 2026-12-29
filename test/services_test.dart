@@ -79,7 +79,8 @@ void main() {
     final edited = removeFurniture(plan, 0, bed);
     final json = Project(id: 'a', name: 'A', plan: edited, savedAt: DateTime(2026), style: HomeStyle.modern).toJson();
     expect(Project.fromJson(json).plan.toJson(), edited.toJson());
-    json.remove('furniture');
+    // The first versions stored rooms only.
+    json['floors'] = [for (final f in plan.floors) [for (final r in f.rooms) r.toJson()..remove('side')]];
     (json['brief'] as Map).remove('sharedLeft');
     expect(Project.fromJson(json).plan.toJson(), plan.toJson());
   });
@@ -87,7 +88,7 @@ void main() {
   testWidgets('the PDF has a page for every floor', (tester) async {
     final plan = generateLayouts(const Brief(width: 30, depth: 40, floors: 2, bedrooms: 3, bathrooms: 3, sharedLeft: true)).plans.first;
     await tester.runAsync(() async {
-      final pdf = await buildReport(plan, 'शर्मा निवास', metric: false);
+      final pdf = await buildReport(plan, 'शर्मा निवास', unit: Unit.ft);
       File('build/report.pdf').writeAsBytesSync(pdf);
       expect(String.fromCharCodes(pdf.take(5)), '%PDF-');
       expect(RegExp(r'/Type\s*/Page\b').allMatches(String.fromCharCodes(pdf)).length, 2);
@@ -102,11 +103,12 @@ void main() {
     addTearDown(tester.view.reset);
     final plan = generateLayouts(flat).plans.first;
     HomePlan? result;
+    final app = await App.open(services: false);
     await tester.pumpWidget(MaterialApp(
       theme: buildTheme(),
       home: Builder(
         builder: (c) => TextButton(
-          onPressed: () async => result = await Navigator.push(c, MaterialPageRoute<HomePlan>(builder: (_) => EditPage(plan: plan, level: 0, metric: false))),
+          onPressed: () async => result = await Navigator.push(c, MaterialPageRoute<HomePlan>(builder: (_) => EditPage(app: app, plan: plan, level: 0))),
           child: const Text('go'),
         ),
       ),

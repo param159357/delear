@@ -80,8 +80,3 @@ export const loadSky = () => once('sky', async () => {
   view.mapping = THREE.EquirectangularReflectionMapping;
   return { light, view };
 });
-
-export const loadTree = () => once('tree', async () => {
-  const d = await script('tree');
-  return { map: await image(d.image, true), ratio: d.ratio };
-});
