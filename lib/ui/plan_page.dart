@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../core/dxf.dart';
 import '../core/models.dart';
 import '../data/app.dart';
 import '../data/project_store.dart';
@@ -12,6 +15,8 @@ import 'plan_painter.dart';
 import 'pro_page.dart';
 import 'report.dart';
 import 'results_page.dart';
+import 'review_page.dart';
+import 'share_sheet.dart';
 import 'theme.dart';
 import 'viewer_page.dart';
 
@@ -133,15 +138,32 @@ class _PlanPageState extends State<PlanPage> {
 
   Future<void> _share() async {
     if (!await _allowed() || !mounted) return;
+    final parts = await chooseParts(context, _store, pictures: Engine.available);
+    if (parts == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      final pdf = await buildReport(_plan, _saved?.name ?? _plan.title, unit: _store.unit);
+      final plan = _plan, style = _style;
+      if (parts.cad) {
+        await SharePlus.instance.share(ShareParams(files: [XFile.fromData(ascii.encode(toDxf(plan)), mimeType: 'application/dxf')], fileNameOverrides: const ['home-plan.dxf']));
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
+      final pictures = [for (var i = 0; i < plan.floors.length; i++) parts.pictures ? (await widget.app.pictures.wait(plan, i, style))?.bytes : null];
+      final pdf = await buildReport(plan, _saved?.name ?? plan.title, unit: _store.unit, parts: parts, pictures: pictures);
       await SharePlus.instance.share(ShareParams(files: [XFile.fromData(pdf, mimeType: 'application/pdf')], fileNameOverrides: const ['home-plan.pdf']));
     } catch (e) {
-      debugPrint('PDF failed: $e');
-      if (mounted) _tell('Could not create the PDF. Please try again.');
+      debugPrint('Sharing failed: $e');
+      if (mounted) _tell('Could not create the file. Please try again.');
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _review(int tab) async {
+    if (!await _allowed() || !mounted) return;
+    final next = await Navigator.push(context, MaterialPageRoute<HomePlan>(builder: (_) => ReviewPage(app: widget.app, plan: _plan, tab: tab, level: _level)));
+    if (next == null || identical(next, _plan)) return;
+    setState(() => _plan = next);
+    await _keep();
   }
 
   void _scores() {
@@ -176,12 +198,13 @@ class _PlanPageState extends State<PlanPage> {
     return Scaffold(
       appBar: AppBar(title: Text(_saved?.name ?? p.title), actions: [
         IconButton(tooltip: 'Scores', icon: const Icon(Icons.insights_outlined), onPressed: _scores),
-        IconButton(tooltip: 'Share as PDF', icon: const Icon(Icons.share_outlined), onPressed: _busy ? null : _share),
+        IconButton(tooltip: 'Share the plan', icon: const Icon(Icons.share_outlined), onPressed: _busy ? null : _share),
         if (_saved == null) IconButton(tooltip: 'Save design', icon: const Icon(Icons.bookmark_add_outlined), onPressed: _save),
       ]),
       body: PictureStudio(
         app: widget.app,
         child: Column(children: [
+        if (_busy) const LinearProgressIndicator(semanticsLabel: 'Creating the PDF'),
         if (Engine.available)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -206,6 +229,14 @@ class _PlanPageState extends State<PlanPage> {
               ),
             ),
           ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          child: Row(spacing: 8, children: [
+            for (final (i, icon, label) in const [(0, Icons.fact_check_outlined, 'Home check'), (1, Icons.explore_outlined, 'Vastu'), (2, Icons.electrical_services, 'Wiring'), (3, Icons.inventory_2_outlined, 'Materials')])
+              ActionChip(avatar: Icon(icon, size: 18, color: ink), label: Text(label), onPressed: () => _review(i)),
+          ]),
         ),
         Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 0), child: CostBar(plan: p, unit: unit)),
         ]),

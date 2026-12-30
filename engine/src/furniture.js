@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Kit } from './kit.js';
+import { MORE, MORE_PAINTED, MORE_TALL } from './more.js';
 import { photo, texture } from './surfaces.js';
 
 // Every piece is placed in feet around its own centre: back at -z, facing +z.
@@ -12,6 +13,7 @@ function inStyles(k, styles, draw) {
 }
 
 const MAKERS = {
+  ...MORE,
   sofa(k, w, d) {
     inStyles(k, ['traditional'], () => k.model('sofaClassic', 0, 0, 0, { width: w }));
     inStyles(k, ['luxury'], () => k.model('sofaLuxury', 0, 0, 0, { width: Math.min(w, 6.4) }));
@@ -57,7 +59,9 @@ const MAKERS = {
     k.box('wood', 0, 2.32, 0, w, 0.13, d, 0.04);
     for (const s of [-1, 1]) for (const t of [-1, 1]) k.box('wood', s * (w / 2 - 0.25), 0, t * (d / 2 - 0.25), 0.2, 2.32, 0.2, 0.03);
     k.box('wood', 0, 2.05, d / 2 - 0.27, w - 0.6, 0.27, 0.08).box('wood', 0, 2.05, -d / 2 + 0.27, w - 0.6, 0.27, 0.08);
-    for (const x of w >= 4.5 ? [-w / 4, w / 4] : [0]) for (const t of [-1, 1]) {
+    const seats = w >= 6.5 ? Math.round(w / 2.2) : w >= 4.5 ? 2 : 1;
+    for (let i = 0; i < seats; i++) for (const t of [-1, 1]) {
+      const x = -w / 2 + (w / seats) * (i + 0.5);
       k.model('diningChair', x, 0, t * (d / 2 + 0.45), { width: 1.45, turn: t > 0 ? Math.PI : 0 });
       k.cyl('ceramic', x, 2.45, t * (d / 2 - 0.62), 0.3, 0.045, 0.44, 36).cyl('ceramic', x, 2.49, t * (d / 2 - 0.62), 0.2, 0.05, 0.3, 32);
     }
@@ -212,6 +216,7 @@ const MAKERS = {
 
 // What takes the colour when the owner paints a piece.
 const PAINTED = {
+  ...MORE_PAINTED,
   sofa: ['fabric', 'sofaClassic', 'sofaLuxury'], armchair: ['armchair'], bed: ['fabric', 'throw'], wardrobe: ['cabinet', 'cabinet2'],
   cabinet: ['cabinet'], counter: ['cabinet', 'cabinet2'], fridge: ['steel'], tv: ['wood', 'console'], coffee: ['coffee'], dining: ['wood', 'diningChair'],
   nightstand: ['sideTable'], desk: ['wood', 'cabinet2'], bookshelf: ['shelves'], basin: ['cabinet'], sink: ['cabinet'], mandir: ['wood'],
@@ -219,9 +224,10 @@ const PAINTED = {
 };
 
 // Pieces the visitor can walk over or that hug the wall.
-export const WALK_OVER = new Set(['shower', 'art']);
+export const WALK_OVER = new Set(['shower', 'art', 'rug', 'ac', 'mirror', 'clock', 'wallshelf', 'geyser', 'purifier']);
 
 const TALL = {
+  ...MORE_TALL,
   sofa: 2.7, coffee: 1.8, tv: 7.7, armchair: 3, plant: 4, dining: 3.4, bed: 4.1, nightstand: 2.6, wardrobe: 7.5, desk: 4.1, bookshelf: 6, counter: 7.3,
   fridge: 6, cabinet: 6.7, wc: 2.6, shower: 7, basin: 6.6, mandir: 5.8, art: 6, car: 5, washer: 2.8, sink: 3.6, bench: 3,
 };
@@ -263,6 +269,7 @@ export function buildItem(o, materials, library) {
         }
       }
     }
+    if (!WALK_OVER.has(o.type) && o.type !== 'jaali') g.add(contact(o.w, o.d));
     built.set(key, g);
   }
   const copy = built.get(key).clone();
@@ -387,4 +394,28 @@ function photoPiece({ photo: id, w, d, h = 3 }) {
   group.add(new THREE.Mesh(g, edge));
   for (const m of group.children) m.castShadow = m.receiveShadow = true;
   return group;
+}
+
+// Where a piece meets the floor, little light gets in. A soft dark patch says so
+// at once, also while the view moves.
+let patchMap;
+const patches = new Map();
+function contact(w, d) {
+  if (!patchMap) {
+    const n = 64, px = new Uint8Array(n * n * 4);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const f = (v) => Math.min(1, Math.min(v + 0.5, n - v - 0.5) / 15), e = f(i) * f(j);
+      px[(i * n + j) * 4 + 3] = 255 * e * e * (3 - 2 * e);
+    }
+    patchMap = new THREE.DataTexture(px, n, n);
+    patchMap.magFilter = patchMap.minFilter = THREE.LinearFilter;
+    patchMap.needsUpdate = true;
+    patches.mat = new THREE.MeshBasicMaterial({ map: patchMap, color: '#000000', transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+    patches.flat = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  }
+  const m = new THREE.Mesh(patches.flat, patches.mat);
+  m.scale.set((w + 0.9) * 0.3048, 1, (d + 0.9) * 0.3048);
+  m.position.y = 0.025;
+  m.userData.mat = 'contact';
+  return m;
 }

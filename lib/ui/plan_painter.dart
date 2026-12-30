@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../core/models.dart';
+import '../core/plot.dart';
 import 'theme.dart';
 
 const _fills = {
@@ -16,10 +17,10 @@ const _fills = {
 
 /// Draws one floor to scale. [detailed] adds furniture, labels and dimensions.
 class PlanPainter extends CustomPainter {
-  PlanPainter(this.plan, this.level, {this.detailed = true, this.unit = Unit.ft});
+  PlanPainter(this.plan, this.level, {this.detailed = true, this.named = true, this.unit = Unit.ft});
   final HomePlan plan;
   final int level;
-  final bool detailed;
+  final bool detailed, named;
   final Unit unit;
 
   /// Where the plot's top left corner lands, and how many pixels a foot takes.
@@ -42,7 +43,17 @@ class PlanPainter extends CustomPainter {
       ..strokeWidth = 1;
     Rect box(double x, double y, double w, double d) => Rect.fromLTWH(x * s, y * s, w * s, d * s);
 
-    if (!b.isFlat) {
+    if (b.outline case final o?) {
+      final path = Path()..addPolygon([for (final p in o) Offset(p.$1 * s, p.$2 * s)], true);
+      if (!b.isFlat) canvas.drawPath(path, fill..color = const Color(0xFFE3EDDB));
+      canvas.drawPath(
+          path,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..color = const Color(0xFF6F8D63)
+            ..strokeWidth = detailed ? 1.8 : 1.2);
+      if (detailed) _sides(canvas, o, path, s);
+    } else if (!b.isFlat) {
       canvas.drawRect(box(0, 0, b.width, b.depth), fill..color = const Color(0xFFE3EDDB));
       canvas.drawRect(box(0, 0, b.width, b.depth), thin);
     }
@@ -52,7 +63,7 @@ class PlanPainter extends CustomPainter {
     }
     if (detailed) {
       for (final f in floor.furniture) {
-        _furniture(canvas, f, s, thin);
+        piece(canvas, f, s, thin);
       }
     }
     for (final w in floor.walls) {
@@ -60,17 +71,43 @@ class PlanPainter extends CustomPainter {
     }
     if (!detailed) return;
 
-    for (final r in floor.rooms) {
+    for (final r in floor.rooms.where((_) => named)) {
       _label(canvas, r, s);
     }
-    // Building dimensions and compass.
-    final wide = Offset((plan.bx + plan.bw / 2) * s, -15);
+    _around(canvas, b, s);
+  }
+
+  /// The length of each side of an odd plot, just outside its edge.
+  void _sides(Canvas canvas, List<Corner> o, Path path, double s) {
+    for (var i = 0; i < o.length; i++) {
+      final a = Offset(o[i].$1, o[i].$2) * s, q = o[(i + 1) % o.length], b = Offset(q.$1, q.$2) * s, long = (b - a).distance;
+      if (long < 40) continue;
+      final n = Offset((b - a).dy, -(b - a).dx) / long, mid = (a + b) / 2, out = path.contains(mid + n * 3) ? -n : n;
+      // The road's name is written below the front.
+      if (out.dy > .9) continue;
+      var turn = (b - a).direction;
+      if (turn > math.pi / 2 || turn <= -math.pi / 2) turn += math.pi;
+      canvas.save();
+      final spot = mid + out * 11;
+      canvas.translate(spot.dx, spot.dy);
+      canvas.rotate(turn);
+      _text(canvas, length(sideLength(o, i), unit: unit), Offset.zero, 11, FontWeight.w600);
+      canvas.restore();
+    }
+  }
+
+  /// Building dimensions, road and compass.
+  void _around(Canvas canvas, Brief b, double s) {
+    // An odd plot has the lengths of its own sides there.
+    if (b.outline == null) {
+      final wide = Offset((plan.bx + plan.bw / 2) * s, -15);
     _text(canvas, length(plan.bw, unit: unit), wide, 12, FontWeight.w600);
     canvas.save();
     canvas.translate(-15, (plan.by + plan.bd / 2) * s);
     canvas.rotate(-math.pi / 2);
     _text(canvas, length(plan.bd, unit: unit), Offset.zero, 12, FontWeight.w600);
     canvas.restore();
+    }
     _text(canvas, b.isFlat ? '${b.facing.label} side' : 'Road (${b.facing.label.toLowerCase()})', Offset(b.width * s / 2, b.depth * s + 16), 12, FontWeight.w600);
     _north(canvas, Offset(b.width * s + 13, -13));
   }
@@ -135,8 +172,7 @@ class PlanPainter extends CustomPainter {
     canvas.drawLine(at(.4, across / 2), at(.4 + 8 * tread, across / 2), p);
   }
 
-  void _furniture(Canvas canvas, Furniture f, double s, Paint p) {
-    if (f.type == 'art') return;
+  static void piece(Canvas canvas, Furniture f, double s, Paint p) {
     canvas.save();
     canvas.translate(f.x * s, f.y * s);
     canvas.rotate(-f.turn * math.pi / 2);
@@ -159,11 +195,49 @@ class PlanPainter extends CustomPainter {
           shape(Rect.fromCenter(center: Offset(n == 1 ? 0 : (i - .5) * w / 2, -d / 2 + .9 * s), width: w / n - .5 * s, height: 1.1 * s), 3);
         }
         canvas.drawLine(Offset(-w / 2, -d / 2 + 2.1 * s), Offset(w / 2, -d / 2 + 2.1 * s), p);
-      case 'sofa' || 'armchair':
+      case 'lsofa':
+        const deep = 2.9;
+        shape(Rect.fromLTWH(-w / 2, -d / 2, w, deep * s), 4);
+        shape(Rect.fromLTWH(w / 2 - deep * s, -d / 2, deep * s, d), 4);
+        shape(Rect.fromLTRB(-w / 2 + .6 * s, -d / 2 + .7 * s, w / 2 - .7 * s, -d / 2 + deep * s), 2);
+        shape(Rect.fromLTRB(w / 2 - deep * s, -d / 2 + .7 * s, w / 2 - .7 * s, d / 2), 2);
+      case 'rug':
+        canvas.drawRect(body, Paint()..color = const Color(0x55D8C7A8));
+        canvas.drawRect(body, p);
+        canvas.drawRect(body.deflate(.4 * s), p);
+      case 'bunk' || 'cot' || 'charpai':
+        shape(body);
+        shape(Rect.fromCenter(center: Offset(0, -d / 2 + .9 * s), width: w - .8 * s, height: 1.1 * s), 3);
+      case 'roundtable' || 'patio':
+        for (var i = 0; i < 4; i++) {
+          final a = i * math.pi / 2 + (f.type == 'patio' ? math.pi / 4 : 0);
+          canvas.drawCircle(Offset(math.sin(a), math.cos(a)) * w * .38, .65 * s, white);
+          canvas.drawCircle(Offset(math.sin(a), math.cos(a)) * w * .38, .65 * s, p);
+        }
+        canvas.drawCircle(Offset.zero, w * .3, white);
+        canvas.drawCircle(Offset.zero, w * .3, p);
+      case 'beanbag' || 'pouffe' || 'stool' || 'floorlamp' || 'cylinder' || 'clock':
+        canvas.drawCircle(Offset.zero, w / 2, white);
+        canvas.drawCircle(Offset.zero, w / 2, p);
+      case 'tulsi':
+        shape(body, 0);
+        canvas.drawCircle(Offset.zero, w * .3, Paint()..color = const Color(0xFFA9CC98));
+      case 'bathtub':
+        shape(body, 4);
+        shape(body.deflate(.35 * s), 8);
+      case 'scooter' || 'bicycle':
+        shape(Rect.fromCenter(center: Offset.zero, width: w * .3, height: d), 6);
+        canvas.drawLine(Offset(-w / 2, d * .28), Offset(w / 2, d * .28), p);
+      case 'treadmill':
+        shape(body);
+        shape(Rect.fromLTRB(-w / 2 + .4 * s, -d / 2 + 1.2 * s, w / 2 - .4 * s, d / 2 - .3 * s));
+      case 'sofa' || 'armchair' || 'recliner' || 'diwan' || 'swing' || 'officechair' || 'chair':
         shape(body, 4);
         shape(Rect.fromLTRB(-w / 2 + .6 * s, -d / 2 + .7 * s, w / 2 - .6 * s, d / 2), 2);
       case 'dining':
-        for (final x in f.w >= 4.5 ? [-w / 4, w / 4] : [0.0]) {
+        final seats = f.w >= 6.5 ? (f.w / 2.2).round() : f.w >= 4.5 ? 2 : 1;
+        for (var i = 0; i < seats; i++) {
+          final x = -w / 2 + w / seats * (i + .5);
           for (final t in const [-1, 1]) {
             shape(Rect.fromCenter(center: Offset(x, t * (d / 2 + .5 * s)), width: 1.4 * s, height: 1.3 * s));
           }
@@ -261,4 +335,28 @@ class PlanPainter extends CustomPainter {
   @override
   bool shouldRepaint(PlanPainter old) =>
       old.plan != plan || old.level != level || old.unit != unit || old.detailed != detailed;
+}
+
+/// One piece of furniture as it looks on the plan, for lists.
+class PiecePainter extends CustomPainter {
+  const PiecePainter(this.type, this.w, this.d);
+  final String type;
+  final double w, d;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final hung = Furniture.onWalls.contains(type), deep = hung ? .5 : d;
+    canvas.translate(size.width / 2, size.height / 2);
+    PlanPainter.piece(
+        canvas,
+        Furniture(type, 0, 0, w, deep, 0),
+        size.shortestSide / math.max(2.4, math.max(w, deep) + (const {'dining', 'desk'}.contains(type) ? 1.6 : 0)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..color = ink
+          ..strokeWidth = 1.1);
+  }
+
+  @override
+  bool shouldRepaint(PiecePainter old) => old.type != type || old.w != w || old.d != d;
 }

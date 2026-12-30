@@ -86,6 +86,10 @@ class ProjectStore extends ChangeNotifier {
   Unit get unit => Unit.values.asNameMap()[_prefs.getString(_unit)] ?? (_prefs.getBool(_metric) ?? false ? Unit.m : Unit.ft);
   Future<void> setUnit(Unit u) => _prefs.setString(_unit, u.name);
 
+  /// The builder's name and phone number for the PDF.
+  String get firm => _prefs.getString('firm') ?? '';
+  Future<void> setFirm(String v) => _prefs.setString('firm', v);
+
   Future<void> save(Project p) async {
     final at = _projects.indexWhere((e) => e.id == p.id);
     at < 0 ? _projects.insert(0, p) : _projects[at] = p;
@@ -93,6 +97,12 @@ class ProjectStore extends ChangeNotifier {
     // The design goes first, so the list never points at something missing.
     final ok = await _prefs.setString('project.${p.id}', jsonEncode(p.toJson())) && await _writeIndex();
     if (!ok) throw StateError('The design could not be saved.');
+  }
+
+  /// A second copy to try changes on.
+  Future<void> copy(Project p) {
+    final now = DateTime.now();
+    return save(Project(id: '${now.microsecondsSinceEpoch}', name: '${p.name} copy', plan: p.plan, savedAt: now, style: p.style));
   }
 
   Future<void> delete(String id) async {

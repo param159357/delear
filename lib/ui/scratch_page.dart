@@ -5,7 +5,7 @@ import '../core/models.dart';
 import '../data/app.dart';
 import 'compass.dart';
 import 'edit_page.dart';
-import 'length_field.dart';
+import 'plot_field.dart';
 import 'plan_page.dart';
 import 'pro_page.dart';
 import 'theme.dart';
@@ -20,7 +20,7 @@ class ScratchPage extends StatefulWidget {
 }
 
 class _ScratchPageState extends State<ScratchPage> {
-  final _width = LengthController(), _depth = LengthController();
+  final _plot = PlotController();
   late Unit _unit = widget.app.store.unit;
   PropertyKind _kind = PropertyKind.house;
   Facing _facing = Facing.east;
@@ -28,22 +28,21 @@ class _ScratchPageState extends State<ScratchPage> {
 
   @override
   void dispose() {
-    _width.dispose();
-    _depth.dispose();
+    _plot.dispose();
     super.dispose();
   }
 
   Future<void> _start() async {
     FocusScope.of(context).unfocus();
-    final w = _width.feet, d = _depth.feet;
-    final problem = w == null || d == null
-        ? 'Enter the width and depth of your property.'
-        : w < 8 || d < 8 || w > 200 || d > 200
+    final size = _plot.size;
+    final problem = size == null
+        ? _plot.problem
+        : size.$1 < 8 || size.$2 < 8 || size.$1 > 200 || size.$2 > 200
             ? 'Each side can be from ${length(8, unit: _unit)} to ${length(200, unit: _unit)}.'
             : null;
     setState(() => _error = problem);
     if (problem != null) return;
-    final brief = Brief(width: exact(w!), depth: exact(d!), kind: _kind, bedrooms: 0, bathrooms: 0, facing: _facing), access = widget.app.access;
+    final brief = Brief(width: _plot.odd == null ? exact(size!.$1) : size!.$1, depth: _plot.odd == null ? exact(size.$2) : size.$2, outline: _plot.odd, kind: _kind, bedrooms: 0, bathrooms: 0, facing: _facing), access = widget.app.access;
     if (!await access.open(brief)) {
       if (!mounted) return;
       await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ProPage(app: widget.app)));
@@ -65,13 +64,11 @@ class _ScratchPageState extends State<ScratchPage> {
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
         const Text('Enter the size, then place every room, wall, door, window and piece of furniture yourself.', style: TextStyle(fontSize: 16, height: 1.45)),
         const SizedBox(height: 20),
-        LengthField(controller: _width, label: 'Width', unit: _unit),
-        const SizedBox(height: 12),
-        LengthField(controller: _depth, label: 'Depth', unit: _unit),
-        const SizedBox(height: 12),
-        UnitPicker(
+        PlotField(
+          controller: _plot,
           unit: _unit,
-          onChanged: (u) {
+          flat: flat,
+          onUnit: (u) {
             setState(() => _unit = u);
             widget.app.store.setUnit(u);
           },

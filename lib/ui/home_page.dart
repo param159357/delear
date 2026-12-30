@@ -4,6 +4,7 @@ import '../data/app.dart';
 import '../data/project_store.dart';
 import 'account_page.dart';
 import 'brief_page.dart';
+import 'compare_page.dart';
 import 'plan_page.dart';
 import 'pictures.dart';
 import 'scratch_page.dart';
@@ -58,6 +59,22 @@ class HomePage extends StatelessWidget {
     if (yes ?? false) await app.store.delete(p.id);
   }
 
+  Future<void> _rename(BuildContext context, Project p) async {
+    final field = TextEditingController(text: p.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Rename this design'),
+        content: TextField(controller: field, autofocus: true, maxLength: 40, textCapitalization: TextCapitalization.sentences),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, field.text.trim()), child: const Text('Rename')),
+        ],
+      ),
+    );
+    if (name != null && name.isNotEmpty) await app.store.save(p.copyWith(name: name));
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: app.store,
@@ -72,8 +89,14 @@ class HomePage extends StatelessWidget {
           }
           return Scaffold(
             appBar: AppBar(title: const Text('My designs'), actions: [
+              if (items.length > 1)
+                IconButton(
+                  tooltip: 'Compare designs',
+                  icon: const Icon(Icons.compare_arrows),
+                  onPressed: () => _open(context, ComparePage(app: app, choices: [for (final p in items) (name: p.name, plan: p.plan, style: p.style, id: p.id)])),
+                ),
               IconButton(
-                tooltip: 'Account and plan',
+                tooltip: 'Account',
                 icon: const Icon(Icons.account_circle_outlined),
                 onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => AccountPage(app: app))),
               ),
@@ -100,11 +123,19 @@ class HomePage extends StatelessWidget {
                                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                   Text(p.name, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
                                   const SizedBox(height: 4),
-                                  Text('${length(b.width, unit: app.store.unit)} × ${length(b.depth, unit: app.store.unit)}, ${b.bedrooms == 0 ? 'own design' : '${b.bedrooms} BHK'}'
+                                  Text('${length(b.width, unit: app.store.unit)} × ${length(b.depth, unit: app.store.unit)}${b.outline == null ? '' : ' odd shape'}, ${b.bedrooms == 0 ? 'own design' : '${b.bedrooms} BHK'}'
                                       '${b.floors > 1 ? ', ${b.floors} floors' : ''}'),
                                 ]),
                               ),
-                              IconButton(tooltip: 'Delete ${p.name}', onPressed: () => _delete(context, p), icon: const Icon(Icons.delete_outline)),
+                              PopupMenuButton<Future<void> Function()>(
+                                tooltip: 'More for ${p.name}',
+                                onSelected: (run) => run(),
+                                itemBuilder: (_) => [
+                                  PopupMenuItem(value: () => _rename(context, p), child: const Text('Rename')),
+                                  PopupMenuItem(value: () => app.store.copy(p), child: const Text('Make a copy')),
+                                  PopupMenuItem(value: () => _delete(context, p), child: const Text('Delete')),
+                                ],
+                              ),
                             ]),
                           ),
                         ),

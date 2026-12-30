@@ -11,6 +11,7 @@ import 'edit_panel.dart';
 import 'editor.dart';
 import 'plan_page.dart';
 import 'plan_painter.dart';
+import 'say_it.dart';
 import 'theme.dart';
 
 enum EditMode { furniture, walls, rooms }
@@ -267,6 +268,7 @@ class _EditPageState extends State<EditPage> {
       },
       child: Scaffold(
         appBar: AppBar(title: const Text('Edit'), actions: [
+          IconButton(tooltip: 'Type a change', icon: const Icon(Icons.chat_outlined), onPressed: empty ? null : () => sayIt(context, _editor)),
           IconButton(tooltip: 'Undo', icon: const Icon(Icons.undo), onPressed: _editor.canUndo ? _editor.undo : null),
           IconButton(tooltip: 'Redo', icon: const Icon(Icons.redo), onPressed: _editor.canRedo ? _editor.redo : null),
           TextButton(onPressed: plan.floors.first.rooms.isEmpty ? null : () => Navigator.pop(context, plan), child: const Text('Done')),

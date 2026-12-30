@@ -51,7 +51,7 @@ class Pictures extends ChangeNotifier {
 
   static String _keyOf(HomePlan p, int level, HomeStyle style) {
     // The picture changes with the look of the 3D view too, hence the number in front.
-    final text = '1${style.name}${p.brief.kind.name}${jsonEncode(p.floors[level].toJson())}';
+    final text = '2${style.name}${p.brief.kind.name}${jsonEncode(p.floors[level].toJson())}';
     var h = 0xcbf29ce484222325;
     for (final c in text.codeUnits) {
       h = (h ^ c) * 0x100000001b3;
@@ -67,6 +67,16 @@ class Pictures extends ChangeNotifier {
     final key = _keyOf(plan, level, style);
     if (_ready[key] case final p?) return p;
     if (_asked.add(key)) unawaited(_order(_Order(key, plan, level, style)));
+    return null;
+  }
+
+  /// Waits for a picture, for as long as a slow phone needs. Null when it does not come.
+  Future<FloorPicture?> wait(HomePlan plan, int level, HomeStyle style) async {
+    if (!Engine.available) return null;
+    for (var i = 0; i < 90; i++) {
+      if (of(plan, level, style) case final p?) return p;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
     return null;
   }
 

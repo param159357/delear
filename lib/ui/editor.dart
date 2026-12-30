@@ -170,7 +170,7 @@ class Editor extends ChangeNotifier {
   }
 
   Furniture? itemAt(double x, double y, double reach) => _nearest(
-      floor.furniture.where((f) => f.type != 'art'),
+      floor.furniture.where((f) => !f.hangs),
       (f) => math.max(0.0, math.max((x - f.x).abs() - f.spanX / 2, (y - f.y).abs() - f.spanY / 2)),
       reach);
 

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/family.dart';
 import '../core/models.dart';
 import '../data/app.dart';
+import 'compare_page.dart';
 import 'pictures.dart';
 import 'plan_page.dart';
 import 'theme.dart';
@@ -14,7 +15,14 @@ class ResultsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(plans.length == 1 ? '1 layout' : '${plans.length} layouts, best first')),
+        appBar: AppBar(title: Text(plans.length == 1 ? '1 layout' : '${plans.length} layouts, best first'), actions: [
+          if (plans.length > 1)
+            TextButton.icon(
+              onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ComparePage(app: app, choices: [for (final (i, p) in plans.indexed) (name: '${i + 1}. ${p.title}', plan: p, style: p.brief.style, id: null)]))),
+              icon: const Icon(Icons.compare_arrows),
+              label: const Text('Compare'),
+            ),
+        ]),
         body: PictureStudio(
           app: app,
           child: ListView.separated(

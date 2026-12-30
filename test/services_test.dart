@@ -24,7 +24,9 @@ Brief plot(double w) => Brief(width: w, depth: 40);
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('three properties are free, with all their layouts, then a plan is needed', () async {
+  test('three properties are free, with all their layouts, when charging, then a plan is needed', () async {
+    Access.charging = true;
+    addTearDown(() => Access.charging = false);
     final a = (await App.open(services: false)).access;
     expect(await a.open(plot(30)), isTrue);
     expect(await a.open(plot(30).copyWith(bedrooms: 3, style: HomeStyle.luxury)), isTrue);
@@ -37,6 +39,16 @@ void main() {
     expect(await a.open(plot(33)), isTrue);
     await a.setPro(false);
     expect(a.isOpen(plot(33)), isFalse);
+  });
+
+  test('everything opens without a plan', () async {
+    SharedPreferences.setMockInitialValues({'access.homes': ['a', 'b', 'c']});
+    SharedPreferences.resetStatic();
+    final a = Access(await SharedPreferences.getInstance());
+    for (var w = 20; w < 40; w++) {
+      expect(await a.open(Brief(width: w.toDouble(), depth: 40)), isTrue);
+    }
+    expect(a.homes, hasLength(3));
   });
 
   test('a paid plan is not cut off by a few days offline', () async {
@@ -160,6 +172,8 @@ void main() {
   });
 
   testWidgets('a fourth property leads to the paid plan', (tester) async {
+    Access.charging = true;
+    addTearDown(() => Access.charging = false);
     SharedPreferences.setMockInitialValues({'access.homes': ['a', 'b', 'c']});
     SharedPreferences.resetStatic();
     final app = await App.open(services: false);
@@ -175,6 +189,6 @@ void main() {
   testWidgets('the account page works without cloud settings', (tester) async {
     await tester.pumpWidget(MaterialApp(theme: buildTheme(), home: AccountPage(app: await App.open(services: false))));
     expect(find.text('Backup is off'), findsOneWidget);
-    expect(find.text('3 of 3 free properties left'), findsOneWidget);
+    expect(find.text('Everything is free'), findsOneWidget);
   });
 }

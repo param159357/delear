@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/design.dart';
 import '../core/edit.dart';
+import '../core/looks.dart';
 import '../core/models.dart';
 import '../data/app.dart';
 import '../data/own_items.dart';
@@ -9,6 +10,7 @@ import 'capture_page.dart';
 import 'editor.dart';
 import 'finishes.dart';
 import 'length_field.dart';
+import 'plan_painter.dart';
 import 'theme.dart';
 
 /// What can be done with the selected thing. The same under the 2D plan and the 3D view.
@@ -78,14 +80,14 @@ class EditPanel extends StatelessWidget {
           check(editor.apply(placeFurniture(plan, level, item, to), pick: ItemPick(to)), 'Something is in the way.');
         }
         final own = app.own.byId(item.photo ?? '');
-        final name = own?.name ?? (catalogue.where((c) => c.$2 == item.type && c.$3 == item.w).firstOrNull ?? catalogue.where((c) => c.$2 == item.type).firstOrNull)?.$1 ?? 'Furniture';
+        final name = own?.name ?? (catalogue.where((c) => c.$2 == item.type && c.$3 == item.w && c.$4 == item.d).firstOrNull ?? catalogue.where((c) => c.$2 == item.type).firstOrNull)?.$1 ?? 'Furniture';
         return (name, _by(item.w, item.d), [
           Tool(Icons.rotate_right, 'Turn', () {
             final to = turned(editor.floor, item);
             check(to != null && editor.apply(placeFurniture(plan, level, item, to), pick: ItemPick(to)), 'There is no room to turn this here.');
           }),
           Tool(Icons.delete_outline, 'Remove', () => editor.apply(removeFurniture(plan, level, item))),
-          if (item.type != 'photo' && item.type != 'art')
+          if (item.type != 'photo' && !const {'art', 'ac', 'geyser', 'purifier', 'cylinder', 'inverter', 'wc', 'shower', 'treadmill', 'plant'}.contains(item.type))
             Tool(Icons.palette_outlined, 'Colour', () async {
               final c = await chooseColour(context, app);
               if (c == null) return;
@@ -93,13 +95,13 @@ class EditPanel extends StatelessWidget {
               editor.apply(changeFurniture(plan, level, item, to), pick: ItemPick(to));
             }),
           Tool(Icons.straighten, 'Size', () async {
-            final v = await askLengths(context, 'Size of $name', _unit, [('Width', item.w), if (item.type != 'art') ('Depth', item.d), if (item.h != null) ('Height', item.h!)]);
+            final v = await askLengths(context, 'Size of $name', _unit, [('Width', item.w), if (!item.hangs) ('Depth', item.d), if (item.h != null) ('Height', item.h!)]);
             if (v == null) return;
-            final w = v[0].clamp(.5, 20.0), d = item.type == 'art' ? item.d : v[1].clamp(.3, 20.0);
+            final w = v[0].clamp(.5, 20.0), d = item.hangs ? item.d : v[1].clamp(.3, 20.0);
             final to = Furniture(item.type, item.x, item.y, w, d, item.turn, color: item.color, photo: item.photo, h: item.h == null ? null : v.last.clamp(.3, 9.0));
             check(editor.apply(changeFurniture(plan, level, item, to), pick: ItemPick(to)), 'That size does not fit here.');
           }),
-          if (item.type != 'art') _Arrows(place),
+          _Arrows(place),
         ]);
 
       case RoomPick(:final id):
@@ -110,9 +112,24 @@ class EditPanel extends StatelessWidget {
           if (c != null) editor.apply(coverRoom(plan, level, id, walls: walls, surface: c.surface, everywhere: c.everywhere));
         }
         return (r.name, _by(r.w - .5, r.d - .5), [
+          if (!stairs && !r.type.openAir)
+            Tool(Icons.auto_awesome_outlined, 'Designs', () async {
+              final c = await _chooseLook(context, r.name);
+              if (c != null) editor.apply(dress(plan, level, id, c.$1, everywhere: c.$2));
+            }),
           Tool(Icons.format_paint_outlined, 'Wall colour', () => cover(true)),
           Tool(Icons.grid_on, 'Floor tiles', () => cover(false)),
-          if (!stairs) Tool(Icons.chair_outlined, 'Furniture', () => addItem(context, room: r)),
+          if (const {RoomType.living, RoomType.lounge, RoomType.bedroom, RoomType.study, RoomType.dining}.contains(r.type))
+            Tool(Icons.light_outlined, 'Ceiling', () async {
+              final c = await _choose(context, 'Ceiling of ${r.name}', [('', 'Border with hidden light'), for (final e in ceilings.entries) (e.key, e.value)]);
+              if (c == null) return;
+              editor.apply(ceilRoom(plan, level, id, c.isEmpty ? null : c));
+              tell('Walk inside in 3D and look up to see it.');
+            }),
+          if (!stairs) ...[
+            Tool(Icons.chair_outlined, 'Furniture', () => addItem(context, room: r)),
+            Tool(Icons.autorenew, 'Rearrange', () => check(editor.apply(rearrange(plan, level, id)), 'There is no other good arrangement for this room.')),
+          ],
           Tool(Icons.straighten, 'Size', () async {
             final v = await askLengths(context, 'Inside size of ${r.name}', _unit, [('Width', r.w - .5), ('Depth', r.d - .5)]);
             if (v == null) return;
@@ -132,6 +149,7 @@ class EditPanel extends StatelessWidget {
               if (o != null) editor.apply(swapRooms(plan, level, id, o.id), pick: RoomPick(id));
             }),
             Tool(Icons.vertical_split_outlined, 'Split', () => check(editor.apply(splitRoom(plan, level, id)?.$1), 'This room is too small to split.')),
+            Tool(Icons.layers_clear_outlined, 'Empty', () => editor.apply(clearRoom(plan, level, id))),
             Tool(Icons.category_outlined, 'Use as', () async {
               final t = await _choose(context, 'Use ${r.name} as', [for (final t in RoomType.values) if (t != RoomType.stair && t != r.type) (t, t.label)]);
               if (t != null) editor.apply(retypeRoom(plan, level, id, t));
@@ -212,6 +230,11 @@ class EditPanel extends StatelessWidget {
         return (empty ? 'Start with a room' : hint, '', [
           Tool(Icons.add_home_outlined, 'Add room', () => _addRoom(context)),
           if (!empty) Tool(Icons.chair_outlined, 'Furniture', () => addItem(context)),
+          if (!empty && !plan.brief.isFlat)
+            Tool(Icons.home_outlined, 'Outside', () async {
+              final to = await _chooseFront(context, plan.brief);
+              if (to != null) editor.apply(plan.withBrief(to));
+            }),
           if (!plan.brief.isFlat && plan.floors.length < 3 && plan.floors.last.rooms.isNotEmpty)
             Tool(Icons.layers_outlined, 'Add floor', () async {
               final copy = await _choose(context, 'New floor on top', const [(true, 'Copy the rooms below'), (false, 'Start empty, with stairs')]);
@@ -247,19 +270,35 @@ class EditPanel extends StatelessWidget {
     if (rooms.isEmpty) return;
     var into = room ?? editor.floor.heart ?? rooms.first;
     if (!rooms.contains(into)) into = rooms.first;
+    var words = '';
+    var group = _groupFor(into.type);
     final item = await showModalBottomSheet<OwnItem>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (c) => StatefulBuilder(
-        builder: (c, set) => SafeArea(
-          child: SizedBox(
+        builder: (c, set) => Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(c).bottom),
+          child: SafeArea(child: SizedBox(
             height: MediaQuery.sizeOf(c).height * .75,
-            child: ListView(children: [
+            child: Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  decoration: InputDecoration(prefixIcon: const Icon(Icons.search), labelText: 'Search ${catalogue.length} pieces', isDense: true),
+                  onChanged: (v) => set(() => words = v.trim().toLowerCase()),
+                ),
+              ),
+              Expanded(child: ListView(children: [
+              // Only results while searching, so that they stay above the keyboard.
+              if (words.isEmpty) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: Wrap(spacing: 8, children: [
-                  for (final r in rooms) ChoiceChip(label: Text(r.name), selected: r == into, onSelected: (_) => set(() => into = r)),
+                  for (final r in rooms) ChoiceChip(label: Text(r.name), selected: r == into, onSelected: (_) => set(() {
+                          into = r;
+                          group = _groupFor(r.type);
+                        })),
                 ]),
               ),
               ListTile(
@@ -287,15 +326,28 @@ class EditPanel extends StatelessWidget {
                   onTap: () => Navigator.pop(c, i),
                 ),
               const Divider(color: line),
-              for (final (label, type, w, d) in catalogue)
-                ListTile(
-                  title: Text(label),
-                  subtitle: type == 'art' ? null : Text(_by(w, d)),
-                  trailing: const Icon(Icons.add),
-                  onTap: () => Navigator.pop(c, OwnItem(id: '', kind: OwnKind.piece, name: label, type: type, w: w, d: d)),
+              ],
+              if (words.isEmpty)
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(spacing: 8, children: [
+                    for (final (name, _) in furnitureGroups) ChoiceChip(label: Text(name), selected: name == group, onSelected: (_) => set(() => group = name)),
+                  ]),
                 ),
+              for (final (name, items) in furnitureGroups)
+                for (final (label, type, w, d) in items)
+                  if (words.isEmpty ? name == group : label.toLowerCase().contains(words) || type.contains(words))
+                    ListTile(
+                      leading: SizedBox(width: 44, height: 44, child: CustomPaint(painter: PiecePainter(type, w, d))),
+                      title: Text(label),
+                      subtitle: Text(Furniture.onWalls.contains(type) ? '${length(w, unit: _unit)} wide, on the wall' : _by(w, d)),
+                      trailing: const Icon(Icons.add),
+                      onTap: () => Navigator.pop(c, OwnItem(id: '', kind: OwnKind.piece, name: label, type: type, w: w, d: d)),
+                    ),
+              ])),
             ]),
-          ),
+          )),
         ),
       ),
     );
@@ -309,6 +361,109 @@ class EditPanel extends StatelessWidget {
     editor.apply(done.$1, pick: ItemPick(done.$2));
   }
 }
+
+String _groupFor(RoomType t) => switch (t) {
+      RoomType.bedroom || RoomType.dressing => 'Bedroom',
+      RoomType.kitchen || RoomType.dining => 'Kitchen and dining',
+      RoomType.bath || RoomType.utility => 'Bathroom and utility',
+      RoomType.study => 'Study and fitness',
+      RoomType.pooja => 'Pooja',
+      RoomType.parking || RoomType.balcony || RoomType.sitout => 'Plants and outdoor',
+      _ => 'Living',
+    };
+
+/// Three bands of colour that stand for a design.
+class _Swatch extends StatelessWidget {
+  const _Swatch(this.colours);
+  final List<String> colours;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: SizedBox(
+          width: 76,
+          height: 46,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (final (i, c) in colours.indexed) Expanded(flex: i == 0 ? 3 : 2, child: ColoredBox(color: parseColor(c))),
+          ]),
+        ),
+      );
+}
+
+/// A look, and whether it goes in every room.
+Future<(Look, bool)?> _chooseLook(BuildContext context, String room) {
+  var all = false;
+  return showModalBottomSheet<(Look, bool)>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (c) => StatefulBuilder(
+      builder: (c, set) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.sizeOf(c).height * .7,
+          child: ListView(children: [
+            ListTile(
+              title: Text('Designs for $room', style: Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+              subtitle: const Text('Changes paint, floor and furniture colours together. Nothing moves.'),
+            ),
+            CheckboxListTile(
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('Use in the whole home'),
+              subtitle: const Text('Leaves bathrooms as they are'),
+              value: all,
+              onChanged: (v) => set(() => all = v ?? false),
+            ),
+            for (final l in looks)
+              ListTile(
+                leading: _Swatch([l.wall, l.fabric, l.wood, l.cabinet]),
+                title: Text(l.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(l.about),
+                onTap: () => Navigator.pop(c, (l, all)),
+              ),
+          ]),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Colours for the outside: walls and trim, or nulls for the style's own.
+Future<Brief?> _chooseFront(BuildContext context, Brief b) => showModalBottomSheet<Brief>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.sizeOf(c).height * .7,
+          child: ListView(children: [
+            ListTile(
+              title: Text('Front design', style: Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+              subtitle: const Text('In 3D, choose "Outside" to try each one on your home.'),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Wrap(spacing: 8, runSpacing: 4, children: [
+                ChoiceChip(label: const Text('Simple'), selected: b.elevation == null, onSelected: (_) => Navigator.pop(c, b.elevated(null))),
+                for (final MapEntry(key: id, value: name) in elevations.entries)
+                  ChoiceChip(label: Text(name), selected: b.elevation == id, onSelected: (_) => Navigator.pop(c, b.elevated(id))),
+              ]),
+            ),
+            ListTile(
+              title: Text('Colours outside', style: Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+              subtitle: const Text('Choose "Outside" at the top of the 3D view to see it from the street. The style buttons there change the whole front.'),
+            ),
+            for (final (name, wall, trim) in fronts)
+              ListTile(
+                leading: _Swatch([wall, trim]),
+                title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                trailing: b.frontWall == wall ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(c, b.fronted(wall, trim)),
+              ),
+            ListTile(leading: const Icon(Icons.restart_alt), title: const Text('Colours of the style'), onTap: () => Navigator.pop(c, b.fronted(null, null))),
+          ]),
+        ),
+      ),
+    );
 
 String openingName(OpeningKind k) => switch (k) {
       OpeningKind.window => 'Window',

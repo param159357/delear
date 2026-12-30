@@ -13,9 +13,11 @@ library;
 
 import 'dart:math' as math;
 
+import 'edit.dart' show allReachable;
 import 'family.dart';
 import 'furnish.dart';
 import 'models.dart';
+import 'plot.dart';
 import 'walls.dart';
 
 class LayoutResult {
@@ -84,6 +86,7 @@ class _FloorNeed {
 }
 
 List<HomePlan> _search(Brief b, int count) {
+  if (b.outline != null) return _searchOdd(b, count);
   final flat = b.isFlat;
   final maxW = _halfDown(b.width - (flat ? 0 : 2 * b.openSides));
   final maxD = _halfDown(b.depth - (flat ? 0 : b.openFront + b.openBack));
@@ -128,7 +131,15 @@ List<HomePlan> _search(Brief b, int count) {
   run(false);
   if (b.parking && !flat && found.isEmpty) run(true);
 
-  final ranked = found.values.toList()
+  final picked = _pick(found.values, count);
+  return [
+    for (final (i, p) in picked.indexed) _finish(b, p.$1.floors, p.$3, p.$4, p.$5, p.$6, 'Design ${i + 1}'),
+  ];
+}
+
+/// The best few that differ from each other.
+List<(_Candidate, bool, double, double, bool, Score)> _pick(Iterable<(_Candidate, bool, double, double, bool, Score)> found, int count) {
+  final ranked = found.toList()
     ..sort((p, q) {
       final byScore = (q.$6.total + q.$1.quality).compareTo(p.$6.total + p.$1.quality);
       return byScore != 0 ? byScore : p.$1.key.compareTo(q.$1.key);
@@ -149,10 +160,71 @@ List<HomePlan> _search(Brief b, int count) {
     }
   }
   picked.sort((p, q) => q.$6.total.compareTo(p.$6.total));
+  return picked;
+}
+
+/// Homes for a plot that is not a rectangle. Layouts are tried in many places
+/// on it, and rooms that reach over a slanted side or a missing corner are cut
+/// back, so the house steps along the edge of the plot.
+List<HomePlan> _searchOdd(Brief b, int count) {
+  final found = <String, (_Candidate, bool, double, double, bool, Score)>{};
+  final room = math.max(plotArea(b), 1.0);
+
+  void offer(List<List<Room>> plain, double quality, String kind, (double, double, double, double) place, bool yard) {
+    final (x, y, w, d) = place;
+    for (final mirrored in const [false, true]) {
+      final floors = <List<Room>>[];
+      var whole = true;
+      for (final f in mirrored ? _mirror(plain, w) : plain) {
+        final cut = cutToPlot(b, [for (final r in f) Room(r.id, r.type, r.x + x, r.y + y, r.w, r.d, owner: r.owner, side: r.side)]);
+        if (cut == null) break;
+        if (cut.length != f.length || cut.indexed.any((e) => e.$2.w != f[e.$1].w || e.$2.d != f[e.$1].d)) whole = false;
+        floors.add(cut);
+      }
+      if (floors.length != plain.length || yard && carSpot(b, floors.first) == null) continue;
+      final used = floors.first.fold(0.0, (s, r) => s + r.area) / room;
+      final s = _score(b, floors, w, d, x, y), q = quality + math.min(used, .7) * 16, key = '$mirrored/$kind/${(x / 6).round()}/${(y / 8).round()}';
+      final old = found[key];
+      if (old != null && s.total + q <= old.$6.total + old.$1.quality) continue;
+      // What is left must still be a home: every room within reach and lit.
+      if (!whole && !floors.indexed.every((e) => _sound(b, e.$1, e.$2))) continue;
+      found[key] = (_Candidate(floors, q, kind), mirrored, w, d, yard, s);
+    }
+  }
+
+  void run(bool yard) {
+    for (final (i, place) in housePlaces(b, front: yard ? 16 : 0, most: 24).indexed) {
+      if (i >= 10 && found.length >= 20) break;
+      for (final (floors, kind) in familyHomes(b, place.$3, place.$4, porch: b.parking && !yard && !b.isFlat)) {
+        offer(floors, 0, kind, place, yard);
+      }
+    }
+    if (found.isNotEmpty) return;
+    for (final place in housePlaces(b, whole: true, front: yard ? 16 : 0, most: 3)) {
+      for (final f in _frames(b, place.$3, place.$4)) {
+        for (final needs in _programs(b)) {
+          final c = _fill(b, f, needs, porch: b.parking && !yard && !b.isFlat);
+          if (c != null) offer([for (final r in c.floors) _divide(b, r)], c.quality - 20, '${f.vertical}/${c.key}', place, yard);
+        }
+      }
+    }
+  }
+
+  run(false);
+  if (b.parking && !b.isFlat && found.isEmpty) run(true);
 
   return [
-    for (final (i, p) in picked.indexed) _finish(b, p.$1.floors, p.$3, p.$4, p.$5, p.$6, 'Design ${i + 1}'),
+    for (final (i, p) in _pick(found.values, count).indexed) _finishAt(b, p.$1.floors, p.$5, p.$6, 'Design ${i + 1}'),
   ];
+}
+
+bool _sound(Brief b, int level, List<Room> rooms) {
+  final f = FloorPlan(level, rooms);
+  buildWalls(f, b);
+  if (!allReachable(f)) return false;
+  if (level == 0 && !f.walls.any((w) => w.openings.any((o) => o.kind == OpeningKind.entrance))) return false;
+  bool lit(Room r) => f.walls.any((w) => (w.a == r.id || w.b == r.id) && w.openings.any((o) => o.kind == OpeningKind.window || o.kind == OpeningKind.slider));
+  return rooms.every((r) => r.type != RoomType.bedroom && r.type != RoomType.living && r.type != RoomType.kitchen || lit(r));
 }
 
 /// Gives the dining its own room and the kitchen a utility, where they fit.
@@ -485,7 +557,7 @@ const _targets = {
 
 /// How much larger than usual the rooms can be on this plot, 1 to 1.7.
 double roominess(Brief b) {
-  final each = b.isFlat ? b.width * b.depth : (b.width - 2 * b.openSides) * (b.depth - b.openFront - b.openBack);
+  final each = b.outline != null ? plotArea(b) * .85 : b.isFlat ? b.width * b.depth : (b.width - 2 * b.openSides) * (b.depth - b.openFront - b.openBack);
   final need = 420 + 270 * b.bedrooms + 45 * b.bathrooms + (b.parking ? 170 : 0) + 110 * (b.floors - 1);
   return (each * b.floors / need * .85).clamp(1.0, 1.7).toDouble();
 }
@@ -555,7 +627,8 @@ const _vastuBest = {
 
 double _angleGap(double a, double b) => ((a - b + 540) % 360 - 180).abs();
 
-Score _score(Brief b, List<List<Room>> floors, double w, double d) {
+/// [x0] and [y0] are where the building starts when the rooms are placed on the plot.
+Score _score(Brief b, List<List<Room>> floors, double w, double d, [double x0 = 0, double y0 = 0]) {
   var fit = 0.0, fitWeight = 0.0, lit = 0.0, litWeight = 0.0, moving = 0.0, total = 0.0;
   var vastu = 0.0, vastuWeight = 0.0;
   final roomy = roominess(b);
@@ -573,14 +646,14 @@ Score _score(Brief b, List<List<Room>> floors, double w, double d) {
         fitWeight += k;
       }
       if (r.type.habitable) {
-        final sides = [r.x <= 0 && !b.noWindowsLeft, r.right >= w && !b.noWindowsRight, r.y <= 0, r.front >= d].where((e) => e).length;
+        final sides = b.outline != null ? (looksOut(rooms, r) ? 1 : 0) : [r.x <= 0 && !b.noWindowsLeft, r.right >= w && !b.noWindowsRight, r.y <= 0, r.front >= d].where((e) => e).length;
         final viaBalcony = rooms.any((o) => o.type.openAir && o.y == r.front && o.x < r.right && o.right > r.x);
         lit += (sides + (viaBalcony ? 1 : 0)) >= 2 ? 1 : (sides + (viaBalcony ? 1 : 0)) == 1 ? 0.8 : 0;
         litWeight++;
       }
       final want = r == master ? const [225.0] : _vastuBest[r.type];
       if (want != null) {
-        final dx = (r.cx - w / 2) / w, dy = (r.cy - d / 2) / d;
+        final dx = (r.cx - x0 - w / 2) / w, dy = (r.cy - y0 - d / 2) / d;
         final gap = want.map((e) => _angleGap(bearingOf(dx, dy, b.facing), e)).reduce(math.min);
         final k = r.type == RoomType.kitchen || r.type == RoomType.pooja || r == master ? 2.0 : 1.0;
         vastu += (1 - (gap / 135).clamp(0, 1)) * k;
@@ -590,7 +663,7 @@ Score _score(Brief b, List<List<Room>> floors, double w, double d) {
   }
   final space = fitWeight == 0 ? 0.0 : 100 * fit / fitWeight, light = litWeight == 0 ? 0.0 : 100 * lit / litWeight;
   final short = (100 - 100 * (moving / math.max(total, 1) - 0.06).clamp(0, 1) * 3).clamp(0, 100).toDouble();
-  final flow = short * .3 + familyScore(b, floors, 0, 0, w, d) * .7;
+  final flow = short * .3 + familyScore(b, floors, x0, y0, w, d) * .7;
   final v = vastuWeight == 0 ? 0.0 : 100 * vastu / vastuWeight;
   // Dark bedrooms and living rooms are only offered when nothing better fits.
   final dark = (b.noWindowsLeft || b.noWindowsRight) ? (100 - light) * .5 : 0.0;
@@ -607,6 +680,18 @@ HomePlan _finish(Brief b, List<List<Room>> floors, double w, double d, bool yard
   // Spare depth becomes front garden, or a driveway when the car stays outside.
   final bx = b.isFlat ? 0.0 : _half((b.width - w) / 2);
   final by = b.isFlat ? 0.0 : _half(b.openBack);
+  return HomePlan(b, _furnished(b, floors, bx, by), score, title, bx: bx, by: by, bw: w, bd: d, carInYard: yard);
+}
+
+/// The same for rooms that already stand in their place on the plot.
+HomePlan _finishAt(Brief b, List<List<Room>> floors, bool yard, Score score, String title) {
+  final all = [for (final f in floors) ...f];
+  final x0 = all.map((r) => r.x).reduce(math.min), y0 = all.map((r) => r.y).reduce(math.min);
+  final x1 = all.map((r) => r.right).reduce(math.max), y1 = all.map((r) => r.front).reduce(math.max);
+  return HomePlan(b, _furnished(b, floors, 0, 0), score, title, bx: x0, by: y0, bw: x1 - x0, bd: y1 - y0, carInYard: yard);
+}
+
+List<FloorPlan> _furnished(Brief b, List<List<Room>> floors, double bx, double by) {
   final out = <FloorPlan>[];
   for (final (level, rooms) in floors.indexed) {
     final moved = [for (final r in rooms) Room(r.id, r.type, r.x + bx, r.y + by, r.w, r.d, owner: r.owner, side: r.side)];
@@ -616,7 +701,7 @@ HomePlan _finish(Brief b, List<List<Room>> floors, double w, double d, bool yard
     furnish(floor);
     out.add(floor);
   }
-  return HomePlan(b, out, score, title, bx: bx, by: by, bw: w, bd: d, carInYard: yard);
+  return out;
 }
 
 void nameRooms(List<Room> rooms) {

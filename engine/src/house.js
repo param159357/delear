@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { Kit, curtain } from './kit.js';
+import { layAround } from './around.js';
 import { loadModel } from './packs.js';
 import { prepareSurfaces } from './surfaces.js';
 import { buildItem, itemModels, tallness, WALK_OVER } from './furniture.js';
 import { buildTop, doorCanopy, featureBay, isTerrace, windowTrim } from './facade.js';
+import { buildElevation } from './elevation.js';
 
 export const FT = 0.3048;
 export const STOREY = 10; // feet, floor to floor
@@ -31,7 +33,7 @@ export async function buildHouse(plan, materials) {
     await buildShell(house, plan, i);
     await placeItems(house, plan, i);
   }
-  await buildAround(house, plan);
+  await buildAround(house, plan, false);
   return house;
 }
 
@@ -46,12 +48,32 @@ function put(house, holder, name, kit) {
 }
 
 /** Roof, garden, gate and road. */
-export async function buildAround(house, plan) {
+export async function buildAround(house, plan, street = true) {
   const site = buildSite(plan, house.materials), roof = buildRoof(plan, house.materials);
   await ready([site.kit, roof]);
   put(house, house, 'site', site.kit);
   put(house, house, 'roof', roof);
   house.yard = site.solids;
+  if (street) await buildStreet(house, plan);
+}
+
+/** The neighbourhood. A new home is shown first, and gets its street a moment later. */
+export async function buildStreet(house, plan) {
+  // The street depends on the plot alone, so it is built once per plot.
+  const key = JSON.stringify([plan.kind, plan.plot, plan.shared, plan.floors.length > 1]);
+  if (house.streetKey === key) return;
+  house.streetKey = key;
+  const street = layAround(plan, house.materials);
+  await ready([]);
+  for (const n of house.near ?? []) put(house, n, 'mesh', new Kit(house.materials));
+  put(house, house, 'far', street.far);
+  put(house, house, 'across', street.across);
+  house.near = street.near.map(({ kit, box }) => {
+    const n = { box };
+    put(house, n, 'mesh', kit);
+    return n;
+  });
+  for (const g of [house.far, house.across, ...house.near.map((n) => n.mesh)]) g.traverse((o) => (o.castShadow = false));
 }
 
 /** Walls, floors, stairs and ceilings of one storey, whole and cut low. */
@@ -146,7 +168,9 @@ function layShell(plan, index, materials, low) {
     if (['balcony', 'stair', 'parking', 'sitout'].includes(r.type)) continue;
     const fan = ['living', 'lounge', 'bedroom', 'study', 'dining'].includes(r.type);
     if (fan && Math.min(r.w, r.d) > 8) {
-      falseCeiling(top, r, y0);
+      if (r.ceiling === 'plain') top.at(0, 0, 0);
+      else (CEILINGS[r.ceiling] ?? falseCeiling)(top, r, y0);
+      if (r.ceiling === 'plain') for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) top.cyl('ceramic', cx + (sx * r.w) / 4, y0 + WALL_TOP - 0.13, cz + (sz * r.d) / 4, 0.3, 0.07, 0.3, 28).cyl('lamp', cx + (sx * r.w) / 4, y0 + WALL_TOP - 0.14, cz + (sz * r.d) / 4, 0.24, 0.05, 0.24, 28);
       top.at(cx, y0, cz).model('fan', 0, WALL_TOP - 1.72, 0, { turn: cx });
     } else {
       top.at(0, 0, 0).cyl('ceramic', cx, y0 + WALL_TOP - 0.13, cz, 0.34, 0.07, 0.34, 32).cyl('lamp', cx, y0 + WALL_TOP - 0.14, cz, 0.28, 0.05, 0.28, 32);
@@ -180,6 +204,60 @@ function falseCeiling(k, r, y0) {
   }
 }
 
+/** Designs an owner can choose instead of the usual border. */
+const CEILINGS = {
+  /** Strips of wood across a white border. */
+  wood(k, r, y0) {
+    falseCeiling(k, r, y0);
+    const cx = r.x + r.w / 2, cz = r.y + r.d / 2, w = r.w - 3.7, d = r.d - 3.7, long = w > d, n = Math.floor((long ? d : w) / 0.55), y = y0 + WALL_TOP - 0.3;
+    for (let i = 0; i <= n; i++) {
+      const s = (i - n / 2) * 0.55;
+      k.box('wood', long ? cx : cx + s, y, long ? cz + s : cz, long ? w : 0.26, 0.22, long ? 0.26 : d);
+    }
+  },
+  /** Two steps, each with its own hidden light. */
+  layers(k, r, y0) {
+    falseCeiling(k, r, y0);
+    const cx = r.x + r.w / 2, cz = r.y + r.d / 2, w = r.w - 7, d = r.d - 7, y = y0 + WALL_TOP - 0.36;
+    if (w < 2 || d < 2) return;
+    k.box('ceiling', cx, y, cz, w, 0.2, d);
+    for (const s of [-1, 1]) k.box('lamp', cx + s * (w / 2 + 0.05), y + 0.21, cz, 0.06, 0.04, d).box('lamp', cx, y + 0.21, cz + s * (d / 2 + 0.05), w, 0.04, 0.06);
+  },
+  /** Deep beams with a cross grid, as in old family houses. */
+  beams(k, r, y0) {
+    const cx = r.x + r.w / 2, cz = r.y + r.d / 2, y = y0 + WALL_TOP - 0.62, long = r.w > r.d, side = long ? r.w : r.d, across = long ? r.d : r.w, n = Math.max(2, Math.round(side / 3.2));
+    k.at(0, 0, 0);
+    for (let i = 1; i < n; i++) {
+      const s = (i / n - 0.5) * side;
+      k.box('wood', long ? cx + s : cx, y, long ? cz : cz + s, long ? 0.42 : across - 0.5, 0.55, long ? across - 0.5 : 0.42);
+    }
+    for (let i = 0; i < n; i++) for (const t of [-0.27, 0.27]) {
+      const s = ((i + 0.5) / n - 0.5) * side;
+      k.cyl('ceramic', long ? cx + s : cx + t * across, y0 + WALL_TOP - 0.1, long ? cz + t * across : cz + s, 0.2, 0.04, 0.2, 24).cyl('lamp', long ? cx + s : cx + t * across, y0 + WALL_TOP - 0.11, long ? cz + t * across : cz + s, 0.14, 0.03, 0.14, 24);
+    }
+  },
+  /** A round recess with light around its edge. */
+  round(k, r, y0) {
+    const cx = r.x + r.w / 2, cz = r.y + r.d / 2, w = r.w - 0.4, d = r.d - 0.4, rx = Math.min(w / 2 - 1, d / 2 - 1), y = y0 + WALL_TOP - 0.5;
+    const s = new THREE.Shape([new THREE.Vector2(-w / 2, -d / 2), new THREE.Vector2(w / 2, -d / 2), new THREE.Vector2(w / 2, d / 2), new THREE.Vector2(-w / 2, d / 2)]), hole = new THREE.Path();
+    hole.absarc(0, 0, rx, 0, Math.PI * 2, true);
+    s.holes.push(hole);
+    k.at(0, 0, 0).add('ceiling', new THREE.ExtrudeGeometry(s, { depth: 0.32, bevelEnabled: false, curveSegments: 40 }), cx, y + 0.32, cz, Math.PI / 2);
+    k.add('lamp', new THREE.TorusGeometry(rx + 0.02, 0.05, 8, 80), cx, y + 0.36, cz, Math.PI / 2);
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) k.cyl('ceramic', cx + sx * (w / 2 - 0.9), y - 0.025, cz + sz * (d / 2 - 0.9), 0.2, 0.04, 0.2, 24).cyl('lamp', cx + sx * (w / 2 - 0.9), y - 0.035, cz + sz * (d / 2 - 0.9), 0.14, 0.03, 0.14, 24);
+  },
+  /** Many tiny lights, like a night sky. */
+  stars(k, r, y0) {
+    falseCeiling(k, r, y0);
+    const w = r.w - 4, d = r.d - 4, cx = r.x + r.w / 2, cz = r.y + r.d / 2;
+    k.box('dark', cx, y0 + WALL_TOP - 0.12, cz, w + 0.6, 0.05, d + 0.6);
+    for (let i = 1; i < Math.min(130, w * d * 0.9); i++) {
+      const a = (i * 0.7548777) % 1, b = (i * 0.5698403) % 1, q = 0.02 + ((i * 0.381966) % 1) * 0.035;
+      k.cyl('lamp', cx + (a - 0.5) * w, y0 + WALL_TOP - 0.13, cz + (b - 0.5) * d, q, 0.02, q, 8);
+    }
+  },
+};
+
 function addWall(k, w, rooms, y0, solids, cover, top) {
   const low = top < WALL_TOP;
   const len = w.to - w.from;
@@ -209,8 +287,14 @@ function addWall(k, w, rooms, y0, solids, cover, top) {
     for (const [room, dir] of [[a, -1], [b, 1]]) {
       const z = dir * (thick / 2);
       if (isOpen(room) && w.kind === 'external') {
-        const grow = room ? 0 : 0.14;
-        k.box(dir === 1 ? cover : 'outside', X((from + to) / 2), lo === 0 ? -0.5 : lo, z + dir * 0.07, to - from + (s === 0 ? grow : 0) + (e === len ? grow : 0), hi - lo + (lo === 0 ? 0.5 : 0) + (hi === WALL_TOP ? 0.5 : 0), 0.14);
+        // Plaster closes the outer corners, but where the house steps in, the
+        // wall ends at another room and must not reach into it.
+        const inner = (at) => {
+          const [x, z] = w.vertical ? [w.at + dir * 0.6, w.from + at] : [w.from + at, w.at + dir * 0.6];
+          return [...rooms.values()].some((r) => x > r.x && x < r.x + r.w && z > r.y && z < r.y + r.d);
+        };
+        const g0 = s === 0 && !room && !inner(-0.6) ? 0.14 : 0, g1 = e === len && !room && !inner(len + 0.6) ? 0.14 : 0;
+        k.box(dir === 1 ? cover : 'outside', X((from - g0 + to + g1) / 2), lo === 0 ? -0.5 : lo, z + dir * 0.07, to - from + g0 + g1, hi - lo + (lo === 0 ? 0.5 : 0) + (hi === WALL_TOP ? 0.48 : 0), 0.14);
       } else if (room?.walls) {
         k.box(surfaceName(room.walls), X((s + e) / 2), lo, z + dir * 0.02, e - s, hi - lo, 0.04);
         if (lo === 0 && room.type !== 'bath') k.box('skirting', X((s + e) / 2), 0, z + dir * 0.05, e - s, 0.32, 0.06);
@@ -366,7 +450,7 @@ const surfaceName = (spec) => (spec ? `s:${JSON.stringify(spec)}` : null);
 
 function buildRoof(plan, materials) {
   const k = new Kit(materials);
-  if (plan.kind !== 'flat') buildTop(k, plan);
+  if (plan.kind !== 'flat') buildTop(k, plan), buildElevation(k, plan);
   return k;
 }
 
@@ -376,7 +460,7 @@ function buildSite(plan, materials) {
   if (plan.kind === 'flat') {
     k.box('concrete', w / 2, -1, d / 2, w + 1.4, 0.5, d + 1.4);
     // The flat is a few floors up, so the garden below shows from its windows.
-    k.box('grass', w / 2, -42, d / 2, 900, 0.4, 900).box('road', w / 2, -41.7, d + 45, 900, 0.3, 24);
+    k.box('grass', w / 2, -42, d / 2, 1300, 0.4, 1300).box('road', w / 2, -41.7, d + 45, 900, 0.3, 24);
     // The front door opens onto the building's lobby.
     const e = entrance(plan);
     if (e) {
@@ -398,6 +482,7 @@ function buildSite(plan, materials) {
   for (let x = -200; x < w + 200; x += 10) k.box('line', x, -0.62, d + 17, 4, 0.02, 0.4);
   k.box('paving', w / 2, -0.95, d + 3.5, w + 900, 0.45, 5);
 
+  if (plan.plot.outline) return oddSite(k, plan, solids);
   const porch = plan.floors[0].rooms.find((r) => r.type === 'parking');
   const door = entrance(plan);
   const driveX = porch ? porch.x + porch.w / 2 : plan.carInYard ? (door && door.x > w / 2 ? w * 0.27 : w * 0.73) : null;
@@ -453,6 +538,79 @@ function buildSite(plan, materials) {
       k.at(x, -0.75, d - 1.4).model(Math.round(x) % 2 ? 'plantA' : 'plantB', 0, 0, 0, { height: 2.6, turn: x });
     }
   }
+  return { kit: k, solids };
+}
+
+/** The yard of a plot with slanted sides or missing corners. */
+function oddSite(k, plan, solids) {
+  const o = plan.plot.outline, { d } = plan.plot, rooms = plan.floors[0].rooms, door = entrance(plan);
+  const porch = rooms.find((r) => r.type === 'parking'), car = plan.plot.car;
+  const drive = porch ? [porch.x + porch.w / 2, porch.y + porch.d] : car ? [car[0], car[1] + 8] : null;
+  const within = (x, z) => {
+    let odd = false;
+    o.forEach(([ax, az], i) => {
+      const [bx, bz] = o[(i + 1) % o.length];
+      if (az > z !== bz > z && x < ax + ((z - az) / (bz - az)) * (bx - ax)) odd = !odd;
+    });
+    return odd;
+  };
+  // Where the plot ends in front of a point.
+  const edge = (x) => Math.max(...o.map(([ax, az], i) => {
+    const [bx, bz] = o[(i + 1) % o.length];
+    return x >= Math.min(ax, bx) && x <= Math.max(ax, bx) ? (Math.abs(bx - ax) < 0.01 ? Math.max(az, bz) : az + ((x - ax) / (bx - ax)) * (bz - az)) : -1;
+  }));
+  const path = (x, from, wide, thick) => d + 1 - from > 0.5 && k.box('paving', x, -0.75, (from + d + 1) / 2, wide, thick, d + 1 - from);
+  if (drive) path(drive[0], drive[1], 9, 0.3);
+  if (door && !(porch && Math.abs(door.x - drive[0]) < 5)) path(door.x, door.z, 4, 0.28);
+  if (car && !porch) {
+    k.at(car[0], -0.45, car[1]).model('car', 0, 0, 0, { turn: Math.PI / 2 });
+    k.at(0, 0, 0);
+    solids.push([car[0] - 3, car[1] - 7.5, car[0] + 3, car[1] + 7.5]);
+  }
+  // The boundary wall follows every side. It stops where the house itself
+  // stands on the edge, and where people and cars come in from the road.
+  const gates = [drive && [drive[0], 5], door && [door.x, 2]].filter(Boolean);
+  const near = (x, z) => rooms.some((r) => x > r.x - 0.7 && x < r.x + r.w + 0.7 && z > r.y - 0.7 && z < r.y + r.d + 0.7);
+  o.forEach(([ax, az], i) => {
+    const [bx, bz] = o[(i + 1) % o.length], long = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / long, uz = (bz - az) / long;
+    if (long < 0.5) return;
+    const n = Math.ceil(long * 2), step = long / n, turn = -Math.atan2(uz, ux);
+    const kind = (s) => {
+      const x = ax + ux * s, z = az + uz * s;
+      if (gates.some(([g, half]) => Math.abs(x - g) < half && z > edge(x) - 0.6 && Math.abs(ux) > 0.3)) return 'gate';
+      return near(x, z) ? 'house' : 'wall';
+    };
+    let from = 0, now = kind(step / 2);
+    const lay = (to) => {
+      const m = (from + to) / 2, l = to - from, x = ax + ux * m, z = az + uz * m;
+      if (now === 'wall') {
+        k.box('outside', x, -0.7, z, l + 0.4, 4.2, 0.4, 0, turn).box('outside2', x, 3.5, z, l + 0.6, 0.18, 0.6, 0, turn);
+        for (let s = from; s < to; s += 1) {
+          const px = ax + ux * Math.min(to, s + 0.5), pz = az + uz * Math.min(to, s + 0.5), rx = Math.abs(ux) * 0.5 + 0.15, rz = Math.abs(uz) * 0.5 + 0.15;
+          solids.push([px - rx, pz - rz, px + rx, pz + rz]);
+        }
+      } else if (now === 'gate' && !near(x, z)) {
+        for (let s = from + 0.3; s < to - 0.1; s += 0.5) k.box('dark', ax + ux * s, -0.4, az + uz * s, 0.08, 3.6, 0.08);
+      }
+      from = to;
+    };
+    for (let j = 1; j < n; j++) {
+      const next = kind((j + 0.5) * step);
+      if (next !== now) lay(j * step), (now = next);
+    }
+    lay(long);
+  });
+  // Planting in the corners the house leaves free.
+  let left = 14;
+  for (let z = d - 1.6; z > 1 && left > 0; z -= 3.4) for (let x = 1.6; x < plan.plot.w - 1 && left > 0; x += 3.1) {
+    const free = [[-1.2, 0], [1.2, 0], [0, -1.2], [0, 1.2]].every(([p, q]) => within(x + p, z + q) && !rooms.some((r) => x + p > r.x - 0.8 && x + p < r.x + r.w + 0.8 && z + q > r.y - 0.8 && z + q < r.y + r.d + 0.8));
+    // Only along the edge, so that the yard stays open.
+    const rim = [[-2.6, 0], [2.6, 0], [0, -2.6], [0, 2.6]].some(([p, q]) => !within(x + p, z + q));
+    if (!free || !rim || gates.some(([g, half]) => Math.abs(x - g) < half + 1.5) || (car && Math.hypot(x - car[0], z - car[1]) < 9)) continue;
+    k.at(x, -0.75, z).model((x * 10 + z) % 2 > 1 ? 'plantA' : 'plantB', 0, 0, 0, { height: 2.4, turn: x + z });
+    left--;
+  }
+  k.at(0, 0, 0);
   return { kit: k, solids };
 }
 

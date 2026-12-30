@@ -13,11 +13,14 @@ class AccountPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final cloud = app.cloud, access = app.access;
     return Scaffold(
-      appBar: AppBar(title: const Text('Account and plan')),
+      appBar: AppBar(title: Text(Access.charging ? 'Account and plan' : 'Account')),
       body: ListenableBuilder(
         listenable: Listenable.merge([access, cloud]),
         builder: (context, _) => ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 32), children: [
-          Card(
+          if (!Access.charging)
+            const Card(child: ListTile(title: Text('Everything is free'), subtitle: Text('Unlimited properties, 3D, editing, PDF and video.')))
+          else
+            Card(
             child: ListTile(
               title: Text(access.pro ? 'Delear Pro' : 'Free plan'),
               subtitle: Text(access.pro ? 'Unlimited properties. Manage it in Google Play.' : '${access.left} of ${Access.freeHomes} free properties left'),
@@ -48,8 +51,8 @@ class _SignedIn extends StatelessWidget {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Delete your account?'),
-        content: const Text('This deletes your account and backup for good. Designs on this phone stay. '
-            'A paid plan is not cancelled by this: cancel it in Google Play.'),
+        content: Text('This deletes your account and backup for good. Designs on this phone stay.'
+            '${Access.charging ? ' A paid plan is not cancelled by this: cancel it in Google Play.' : ''}'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep account')),
           TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete account')),

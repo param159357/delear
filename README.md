@@ -34,9 +34,9 @@ npm run build
 
 House fronts for each style are in `engine/src/facade.js`. Building and interior rates are in `lib/core/cost.dart`; review them once a year. The slanted pictures on the layout cards are drawn on the phone by the same 3D engine (`lib/ui/pictures.dart`) and kept in its cache. `assets/sample/home.json` is the plan drawn on the opening screen.
 
-## Free allowance and paid plan
+## Free or paid
 
-Layouts are free to generate and compare. Three properties open in full (3D, editing, PDF, saving) for free, each with all its layouts; after that a plan is needed. The number is `Access.freeHomes`. Purchases are checked with Google Play on the phone, not on a server.
+Everything is free while `Access.charging` is off, and Google Play is not contacted. With it on, layouts stay free to generate and compare. Three properties open in full (3D, editing, PDF, saving) for free, each with all its layouts; after that a plan is needed. The number is `Access.freeHomes`. Purchases are checked with Google Play on the phone, not on a server.
 
 Create two subscriptions in Play Console with these product IDs: `delear_pro_monthly` and `delear_pro_yearly`. Prices come from Play. Debug builds of `dev` have a button on the plan screen that unlocks everything.
 
@@ -69,3 +69,14 @@ Without the key the release is left unsigned on purpose.
 `lib/ui/editor.dart` holds the plan being changed, the selection and undo. The 2D page and the 3D view both show it, with the same tools (`edit_panel.dart`). The 3D page only reports touches and drags; what they mean is decided in Dart, which sends the changed plan back.
 
 Photos of furniture, tiles and paint (`capture_page.dart`, `lib/data/cutout.dart`) stay in the app's own folder on the phone and are not part of the backup. Google Play services download the model that cuts furniture out of its background the first time it is used; until then a simpler method is used.
+
+## Fronts, ceilings, typed changes, CAD and VR
+
+- Fronts are built in `engine/src/elevation.js` and named in `elevations` (`lib/core/models.dart`); ceilings are in `CEILINGS` (`engine/src/house.js`) and `ceilings`. A new one needs an entry on both sides.
+- `lib/core/words.dart` understands typed changes in English and Hinglish from word lists, on the phone. `test/words_test.dart` prints what common requests do.
+- `lib/core/dxf.dart` writes the plan as a DXF drawing in millimetres, one layer for each kind of part.
+- In "Walk inside", the phone button turns the view with the phone. The headset button shows one picture for each eye; there is no correction for the lenses of a certain headset.
+
+## Sharing a home
+
+The share button of the 3D view offers pictures, a video, a PDF brochure (`buildBrochure`) and the whole 3D home as one web page (`lib/ui/shared_home.dart`): the viewer, the plan and every asset the plan uses, about 15 MB. It opens in any browser without internet. `test/share_test.dart` writes one to `build/shared-home.html`.

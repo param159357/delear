@@ -142,7 +142,7 @@ export function buildTop(k, plan) {
       k.box('wood', (x0 + x1) / 2, h - 1.15, front + 1.75, x1 - x0, 0.26, 0.14);
     }
   });
-  if (n > 1) frameUpper(k, plan, front, n * 10);
+  if (n > 1 && !plan.elevation) frameUpper(k, plan, front, n * 10);
 }
 
 function roof(k, plan, rects, y, top) {

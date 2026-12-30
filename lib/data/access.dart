@@ -5,11 +5,14 @@ import '../core/models.dart';
 
 /// Which properties can be opened in full (3D, editing, PDF, saving).
 ///
-/// Layouts are always free to generate and compare. The first few properties
-/// also open in full for free, with every layout of that property included.
+/// Everything is free for now. With [charging] on, layouts stay free to generate
+/// and compare, and the first few properties open in full for free.
 class Access extends ChangeNotifier {
   Access(this._prefs);
   final SharedPreferences _prefs;
+
+  /// Turn on to ask for a plan after [freeHomes] properties.
+  static bool charging = false;
 
   static const freeHomes = 3;
   static const _homes = 'access.homes', _proSeen = 'access.proSeen';
@@ -18,7 +21,8 @@ class Access extends ChangeNotifier {
   static const _grace = Duration(days: 7);
 
   static String keyFor(Brief b) =>
-      '${b.kind.name}:${b.width.toStringAsFixed(2)}x${b.depth.toStringAsFixed(2)}:${b.facing.name}';
+      '${b.kind.name}:${b.width.toStringAsFixed(2)}x${b.depth.toStringAsFixed(2)}:${b.facing.name}'
+      '${b.outline == null ? '' : ':${b.outline!.map((p) => '${p.$1.round()},${p.$2.round()}').join(' ')}'}';
 
   Set<String> get homes => {...?_prefs.getStringList(_homes)};
   int get left => (freeHomes - homes.length).clamp(0, freeHomes);
@@ -28,7 +32,7 @@ class Access extends ChangeNotifier {
     return DateTime.now().difference(seen).abs() < _grace;
   }
 
-  bool isOpen(Brief b) => pro || homes.contains(keyFor(b));
+  bool isOpen(Brief b) => !charging || pro || homes.contains(keyFor(b));
 
   /// Opens a property, using a free one if needed. False when a plan is required.
   Future<bool> open(Brief b) async {

@@ -2,6 +2,8 @@
 /// the bottom: x grows to the right, y grows towards the road (front).
 library;
 
+import 'plot.dart';
+
 enum PropertyKind { house, flat }
 
 enum Facing {
@@ -45,6 +47,18 @@ enum RoomType {
       };
 }
 
+/// Front elevations the 3D view can build.
+const elevations = {
+  'frame': 'Grand frame', 'fins': 'Wood fins', 'jaali': 'Jaali screen', 'tower': 'Stone tower',
+  'arches': 'Haveli arches', 'columns': 'Tall columns', 'bands': 'Light bands',
+};
+
+/// Ceilings the 3D view can build. Without one, a room gets a border with hidden light.
+const ceilings = {
+  'plain': 'Plain with spotlights', 'layers': 'Two layers with hidden light', 'wood': 'Wood strips',
+  'beams': 'Wood beams', 'round': 'Round with light ring', 'stars': 'Starry lights',
+};
+
 /// What the user asks for.
 class Brief {
   const Brief({
@@ -64,9 +78,17 @@ class Brief {
     this.openSides = 0,
     this.sharedLeft = false,
     this.sharedRight = false,
+    this.frontWall,
+    this.frontTrim,
+    this.outline,
+    this.elevation,
   });
 
+  /// For a plot with an [outline], the size of the smallest rectangle around it.
   final double width, depth;
+
+  /// The corners of a plot that is not a rectangle, else null.
+  final List<Corner>? outline;
   final PropertyKind kind;
   final int floors, bedrooms, bathrooms;
   final bool parking, pooja, vastu;
@@ -78,6 +100,12 @@ class Brief {
 
   /// Sides (seen from the road) where a neighbour's building touches this one.
   final bool sharedLeft, sharedRight;
+
+  /// The owner's colours for the outside of the house, '#rrggbb'.
+  final String? frontWall, frontTrim;
+
+  /// The ready-made front elevation, from [elevations]. Null for a simple front.
+  final String? elevation;
   bool get noWindowsLeft => sharedLeft && (isFlat || openSides == 0);
   bool get noWindowsRight => sharedRight && (isFlat || openSides == 0);
 
@@ -89,13 +117,17 @@ class Brief {
       return 'The property must be at least 12 ft wide and 18 ft deep.';
     }
     if (width > 200 || depth > 200) return 'Each side can be 200 ft at most.';
+    if (outline case final o?) {
+      if (o.length < 3 || tangled(o)) return 'The sides of this plot cross each other. Move the corners apart.';
+      if (outlineArea(o) < 250) return 'The plot must be at least 250 sq ft.';
+    }
     if (floors < 1 || floors > 3) return 'Choose 1 to 3 floors.';
     if (bedrooms < 1 || bedrooms > 8) return 'Choose 1 to 8 bedrooms.';
     if (bedrooms < floors - 1) return 'Add a bedroom or remove a floor.';
     if (bathrooms < floors) return 'Plan at least one bathroom per floor.';
     if (bathrooms > bedrooms + floors) return 'That is more bathrooms than these bedrooms need.';
     if (openFront < 0 || openBack < 0 || openSides < 0) return 'Open space cannot be negative.';
-    if (!isFlat && (width - 2 * openSides < 12 || depth - openFront - openBack < 18)) {
+    if (outline == null && !isFlat && (width - 2 * openSides < 12 || depth - openFront - openBack < 18)) {
       return 'The open space leaves too little room for the building.';
     }
     return null;
@@ -111,7 +143,11 @@ class Brief {
         style: style ?? this.style,
         openFront: openFront, openBack: openBack, openSides: openSides,
         sharedLeft: sharedLeft, sharedRight: sharedRight,
+        frontWall: frontWall, frontTrim: frontTrim, outline: outline, elevation: elevation,
       );
+
+  /// The same home with another front. Nulls bring back the style's own colours.
+  Brief fronted(String? wall, String? trim) => Brief.fromJson({...toJson()..remove('frontWall')..remove('frontTrim'), 'frontWall': ?wall, 'frontTrim': ?trim});
 
   Map<String, dynamic> toJson() => {
         'width': width, 'depth': depth, 'kind': kind.name, 'floors': floors,
@@ -119,7 +155,13 @@ class Brief {
         'pooja': pooja, 'vastu': vastu, 'facing': facing.name, 'style': style.name,
         'openFront': openFront, 'openBack': openBack, 'openSides': openSides,
         'sharedLeft': sharedLeft, 'sharedRight': sharedRight,
+        'frontWall': ?frontWall, 'frontTrim': ?frontTrim,
+        if (outline case final o?) 'outline': [for (final p in o) [p.$1, p.$2]],
+        'elevation': ?elevation,
       };
+
+  /// The same home with a ready-made front, or none.
+  Brief elevated(String? id) => Brief.fromJson({...toJson()..remove('elevation'), if (elevations.containsKey(id)) 'elevation': id});
 
   factory Brief.fromJson(Map<String, dynamic> j) => Brief(
         width: (j['width'] as num).toDouble(),
@@ -138,6 +180,10 @@ class Brief {
         openSides: (j['openSides'] as num).toDouble(),
         sharedLeft: j['sharedLeft'] as bool? ?? false,
         sharedRight: j['sharedRight'] as bool? ?? false,
+        frontWall: j['frontWall'] as String?,
+        frontTrim: j['frontTrim'] as String?,
+        elevation: j['elevation'] as String?,
+        outline: j['outline'] == null ? null : [for (final p in j['outline'] as List) (((p as List)[0] as num).toDouble(), (p[1] as num).toDouble())],
       );
 }
 
@@ -158,7 +204,7 @@ class Surface {
 }
 
 class Room {
-  Room(this.id, this.type, this.x, this.y, this.w, this.d, {this.owner, this.name = '', this.walls, this.floor, this.side});
+  Room(this.id, this.type, this.x, this.y, this.w, this.d, {this.owner, this.name = '', this.walls, this.floor, this.side, this.ceiling});
   final String id;
   final RoomType type;
   String name;
@@ -169,6 +215,9 @@ class Room {
 
   /// What covers the walls and floor, when it differs from the style.
   final Surface? walls, floor;
+
+  /// One of [ceilings], or null for the usual one.
+  final String? ceiling;
 
   /// For stairs, the edge they are entered from: 0 front, 1 right, 2 back,
   /// 3 left. The same on every floor.
@@ -184,25 +233,25 @@ class Room {
   bool overlaps(Room o) => o.x < right && o.right > x && o.y < front && o.front > y;
 
   Room at(double x, double y, [double? w, double? d]) =>
-      Room(id, type, x, y, w ?? this.w, d ?? this.d, owner: owner, name: name, walls: walls, floor: floor, side: side);
+      Room(id, type, x, y, w ?? this.w, d ?? this.d, owner: owner, name: name, walls: walls, floor: floor, side: side, ceiling: ceiling);
 
-  Room change({RoomType? type, String? name, Surface? walls, Surface? floor, bool plainWalls = false, bool plainFloor = false, bool free = false}) =>
+  Room change({RoomType? type, String? name, Surface? walls, Surface? floor, bool plainWalls = false, bool plainFloor = false, bool free = false, String? ceiling, bool plainCeiling = false}) =>
       Room(id, type ?? this.type, x, y, w, d,
           owner: free ? null : owner, name: name ?? this.name,
-          walls: plainWalls ? null : walls ?? this.walls, floor: plainFloor ? null : floor ?? this.floor, side: side);
+          walls: plainWalls ? null : walls ?? this.walls, floor: plainFloor ? null : floor ?? this.floor, side: side, ceiling: plainCeiling ? null : ceiling ?? this.ceiling);
 
   factory Room.fromJson(Map<String, dynamic> j) {
     Surface? surface(String key) => j[key] == null ? null : Surface.fromJson(j[key] as Map<String, dynamic>);
     return Room(
       j['id'] as String, RoomType.values.byName(j['type'] as String),
       (j['x'] as num).toDouble(), (j['y'] as num).toDouble(), (j['w'] as num).toDouble(), (j['d'] as num).toDouble(),
-      owner: j['owner'] as String?, name: j['name'] as String, walls: surface('walls'), floor: surface('floor'), side: j['side'] as int?,
+      owner: j['owner'] as String?, name: j['name'] as String, walls: surface('walls'), floor: surface('floor'), side: j['side'] as int?, ceiling: j['ceiling'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() => {
         'id': id, 'type': type.name, 'name': name, 'x': x, 'y': y, 'w': w, 'd': d,
-        'owner': ?owner, 'walls': ?walls?.toJson(), 'floor': ?floor?.toJson(), 'side': ?side,
+        'owner': ?owner, 'walls': ?walls?.toJson(), 'floor': ?floor?.toJson(), 'side': ?side, 'ceiling': ?ceiling,
       };
 }
 
@@ -260,6 +309,13 @@ class Furniture {
   /// A colour for the main material, and for photo pieces the picture and height.
   final String? color, photo;
   final double? h;
+
+  /// Things on a wall, such as pictures and air conditioners.
+  static const onWalls = {'art', 'ac', 'mirror', 'clock', 'wallshelf', 'geyser', 'purifier'};
+  bool get hangs => onWalls.contains(type);
+
+  /// Whether other furniture can stand in the same place.
+  bool get clear => hangs || type == 'rug';
   double get spanX => turn.isEven ? w : d;
   double get spanY => turn.isEven ? d : w;
 
@@ -360,16 +416,25 @@ class HomePlan {
       brief, [for (final f in floors) f.level == floor.level ? floor : f], score ?? this.score, title,
       bx: bx, by: by, bw: bw, bd: bd, carInYard: carInYard);
 
+  HomePlan withBrief(Brief b) => HomePlan(b, floors, score, title, bx: bx, by: by, bw: bw, bd: bd, carInYard: carInYard);
+
   double get builtArea => floors.fold(0, (s, f) => s + f.rooms.fold(0, (t, r) => t + r.area));
 
   Map<String, dynamic> toJson() => {
-        'plot': {'w': brief.width, 'd': brief.depth},
+        'plot': {
+          'w': brief.width, 'd': brief.depth,
+          if (brief.outline case final o?) 'outline': [for (final p in o) [p.$1, p.$2]],
+          if (carInYard && brief.outline != null)
+            if (carSpot(brief, floors.first.rooms) case final c?) 'car': [c.$1, c.$2],
+        },
         'building': {'x': bx, 'y': by, 'w': bw, 'd': bd},
         'kind': brief.kind.name,
         'style': brief.style.name,
+        'front': {'wall': ?brief.frontWall, 'trim': ?brief.frontTrim},
+        if (!brief.isFlat) 'elevation': ?brief.elevation,
         'facing': brief.facing.degrees,
         'carInYard': carInYard,
-        'shared': [brief.noWindowsLeft, brief.noWindowsRight],
+        'shared': [brief.outline == null && brief.noWindowsLeft, brief.outline == null && brief.noWindowsRight],
         'floors': [for (final f in floors) f.toJson()],
       };
 }

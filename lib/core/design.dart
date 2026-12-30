@@ -9,6 +9,7 @@ import 'edit.dart' show allReachable, reachable;
 import 'furnish.dart';
 import 'generator.dart';
 import 'models.dart';
+import 'plot.dart';
 import 'walls.dart';
 
 /// Smallest room anyone may draw, in feet.
@@ -124,9 +125,9 @@ void _carryFurniture(FloorPlan old, FloorPlan floor, Set<String> fresh) {
         ? f.moved(f.x + now.x - was.x, f.y + now.y - was.y)
         : f.moved(shift(f.x, was.x, was.right, now.x, now.right), shift(f.y, was.y, was.front, now.y, now.front));
     final same = _edge(was.x, now.x) && _edge(was.y, now.y) && _edge(was.w, now.w) && _edge(was.d, now.d);
-    if (f.type == 'art' ? same || onWall(floor, to) : same && fits(floor, f, loose: true) || fits(floor, to, loose: true)) {
+    if (f.hangs ? same || onWall(floor, to) : same && fits(floor, f, loose: true) || fits(floor, to, loose: true)) {
       floor.furniture.add(same ? f : to);
-    } else if (f.type != 'art') {
+    } else if (!f.hangs) {
       final again = findPlace(floor, now, f.type, f.w, f.d);
       if (again != null) floor.furniture.add(f.moved(again.x, again.y, again.turn));
     }
@@ -150,7 +151,7 @@ HomePlan boxed(HomePlan p) {
   int count(RoomType t) => all.where((r) => r.type == t).length;
   final brief = p.brief.copyWith(
       floors: p.floors.length, bedrooms: count(RoomType.bedroom), bathrooms: count(RoomType.bath), parking: p.brief.parking && (count(RoomType.parking) > 0 || p.carInYard));
-  final next = HomePlan(brief, p.floors, p.score, p.title, bx: x0, by: y0, bw: x1 - x0, bd: y1 - y0, carInYard: p.carInYard && p.brief.depth - y1 >= 14);
+  final next = HomePlan(brief, p.floors, p.score, p.title, bx: x0, by: y0, bw: x1 - x0, bd: y1 - y0, carInYard: p.carInYard && (brief.outline == null ? p.brief.depth - y1 >= 14 : carSpot(brief, p.floors.first.rooms) != null));
   return HomePlan(brief, p.floors, rescore(next), p.title, bx: x0, by: y0, bw: x1 - x0, bd: y1 - y0, carInYard: next.carInYard);
 }
 
@@ -163,15 +164,15 @@ const roomSizes = <RoomType, (double, double)>{
   RoomType.parking: (10, 16), RoomType.utility: (5, 6), RoomType.study: (10, 9), RoomType.lounge: (12, 11), RoomType.dressing: (6, 6), RoomType.store: (6, 5),
 };
 
-bool inPlot(Brief b, Room r) => r.x >= -.01 && r.y >= -.01 && r.right <= b.width + .01 && r.front <= b.depth + .01;
+bool inPlot(Brief b, Room r) => plotHolds(b, r.x, r.y, r.w, r.d);
 
 /// A place for a room of this size that touches the others, or null.
 Room? _place(HomePlan plan, int level, Room r) {
   final b = plan.brief, rooms = plan.floors[level].rooms, below = level == 0 ? const <Room>[] : plan.floors[level - 1].rooms;
   if (r.w > b.width || r.d > b.depth) return null;
   final near = rooms.isEmpty ? below : rooms;
-  final xs = {half((b.width - r.w) / 2), 0.0, b.width - r.w, for (final o in near) ...[o.x - r.w, o.x, o.right - r.w, o.right]};
-  final ys = {b.isFlat ? 0.0 : half((b.depth - r.d) * .7), 0.0, b.depth - r.d, for (final o in near) ...[o.y - r.d, o.y, o.front - r.d, o.front]};
+  final xs = {half((b.width - r.w) / 2), 0.0, b.width - r.w, if (b.outline != null) for (var x = 1.0; x + r.w < b.width; x += 2) x, for (final o in near) ...[o.x - r.w, o.x, o.right - r.w, o.right]};
+  final ys = {b.isFlat ? 0.0 : half((b.depth - r.d) * .7), 0.0, b.depth - r.d, if (b.outline != null) for (var y = 1.0; y + r.d < b.depth; y += 2) y, for (final o in near) ...[o.y - r.d, o.y, o.front - r.d, o.front]};
   Room? best;
   var most = double.negativeInfinity;
   for (final x in xs) {
@@ -378,12 +379,48 @@ HomePlan removeRoom(HomePlan plan, int level, String id) {
   final a = wide ? r.at(r.x, r.y, cut, r.d) : r.at(r.x, r.y, r.w, cut);
   final type = r.type == RoomType.living ? RoomType.dining : r.type;
   final b = Room(other, type, wide ? r.x + cut : r.x, wide ? r.y : r.y + cut, wide ? r.w - cut : r.w, wide ? r.d : r.d - cut,
-      name: _nameFor(f.rooms, type), walls: r.walls, floor: r.floor);
+      name: _nameFor(f.rooms, type), walls: r.walls, floor: r.floor, ceiling: r.ceiling);
   return (
     withRooms(plan, level, [for (final o in f.rooms) o.id == id ? a : o, b],
         rules: {...f.rules, FloorPlan.pairKey(id, other): true}, fresh: {other}),
     other
   );
+}
+
+/// Makes a new room out of one end of a larger room, for a floor without free
+/// space. The larger room keeps most of its size. Null when none can give.
+(HomePlan, String, Room from)? carveRoom(HomePlan plan, int level, RoomType type) {
+  final least = switch (type) {
+    RoomType.bedroom => 9.5,
+    RoomType.study || RoomType.dining || RoomType.lounge || RoomType.kitchen => 7.5,
+    RoomType.bath || RoomType.dressing => 5.0,
+    RoomType.pooja || RoomType.store || RoomType.utility => 4.0,
+    _ => null,
+  };
+  if (least == null) return null;
+  final f = plan.floors[level];
+  (HomePlan, String, Room)? best;
+  var most = 0.0;
+  for (final r in f.rooms) {
+    final keep = switch (r.type) { RoomType.living || RoomType.lounge || RoomType.dining => 9.0, RoomType.bedroom => 9.5, _ => null };
+    if (keep == null || r.type == type) continue;
+    for (final wide in [true, false]) {
+      final long = wide ? r.w : r.d, deep = wide ? r.d : r.w;
+      if (long - least < keep || deep < least || least * deep > r.area * .5) continue;
+      for (final end in [true, false]) {
+        final id = _freshId(plan), at = end ? long - least : 0.0, stay = end ? 0.0 : least;
+        final part = Room(id, type, wide ? r.x + at : r.x, wide ? r.y : r.y + at, wide ? least : r.w, wide ? r.d : least, name: _nameFor(f.rooms, type));
+        final rest = wide ? r.at(r.x + stay, r.y, r.w - least, r.d) : r.at(r.x, r.y + stay, r.w, r.d - least);
+        final next = withRooms(plan, level, [for (final o in f.rooms) o.id == r.id ? rest : o, part],
+            rules: {...f.rules, FloorPlan.pairKey(r.id, id): true}, fresh: {id});
+        if (!allReachable(next.floors[level])) continue;
+        // Best is a new room of good shape that leaves the most behind.
+        final worth = rest.area / r.area + math.min(least, deep) / math.max(least, deep) + (r.type == RoomType.bedroom ? -.5 : 0);
+        if (worth > most) (best, most) = ((next, id, r), worth);
+      }
+    }
+  }
+  return best;
 }
 
 /// Turns a room into another kind, with fitting doors, windows and furniture.
@@ -405,6 +442,10 @@ HomePlan coverRoom(HomePlan plan, int level, String id, {required bool walls, Su
     (r) => walls ? r.change(walls: surface, plainWalls: surface == null) : r.change(floor: surface, plainFloor: surface == null));
 
 /// Changes how rooms look, which moves nothing.
+/// Gives one room, or every room, another ceiling. Null brings the usual one back.
+HomePlan ceilRoom(HomePlan plan, int level, String id, String? ceiling, {bool everywhere = false}) => _dress(
+    plan, (l, r) => everywhere || l == level && r.id == id, (r) => r.change(ceiling: ceiling, plainCeiling: ceiling == null));
+
 HomePlan _dress(HomePlan plan, bool Function(int level, Room) which, Room Function(Room) change) => HomePlan(
     plan.brief,
     [
@@ -434,7 +475,7 @@ FloorPlan _sameFloor(FloorPlan f, Wall wall, List<Opening> openings) {
         ? next.walls.add(Wall(w.vertical, w.at, w.from, w.to, w.kind, w.a, w.b)..openings.addAll([...openings]..sort((a, b) => a.from.compareTo(b.from))))
         : next.walls.add(w);
   }
-  next.furniture.addAll([for (final i in f.furniture) if (i.type != 'art' || onWall(next, i)) i]);
+  next.furniture.addAll([for (final i in f.furniture) if (!i.hangs || onWall(next, i)) i]);
   return next;
 }
 
@@ -505,7 +546,7 @@ HomePlan? addFloor(HomePlan plan, {required bool copy}) {
     for (final r in below.rooms)
       if (copy || r.type == RoomType.stair)
         Room(ids[r.id]!, up(r.type), r.x, r.y, r.w, r.d, owner: ids[r.owner], name: up(r.type) == r.type ? r.name : up(r.type).label,
-            walls: r.walls, floor: r.floor, side: r.type == RoomType.stair ? below.stairSide(r) : null),
+            walls: r.walls, floor: r.floor, ceiling: r.ceiling, side: r.type == RoomType.stair ? below.stairSide(r) : null),
   ];
   final next = HomePlan(base.brief, [...base.floors, FloorPlan(level, [])], base.score, base.title,
       bx: base.bx, by: base.by, bw: base.bw, bd: base.bd, carInYard: base.carInYard);

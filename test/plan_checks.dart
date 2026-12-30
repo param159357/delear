@@ -13,7 +13,7 @@ void checkPlan(HomePlan plan) {
 
   for (final f in plan.floors) {
     // Rooms tile the footprint exactly: no overlaps, no gaps.
-    expect(f.rooms.fold(0.0, (s, r) => s + r.area), closeTo(plan.bw * plan.bd, .01));
+    if (b.outline == null) expect(f.rooms.fold(0.0, (s, r) => s + r.area), closeTo(plan.bw * plan.bd, .01));
     for (final r in f.rooms) {
       expect(r.x >= plan.bx && r.y >= plan.by && r.right <= plan.bx + plan.bw && r.front <= plan.by + plan.bd, isTrue);
       expect(r.x >= 0 && r.y >= 0 && r.right <= b.width && r.front <= b.depth, isTrue, reason: 'inside the plot');

@@ -6,7 +6,22 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 const cache = new Map();
 const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
+/** Every asset used so far, for a page that has to carry them along. */
+export const usedPacks = () => [...cache.keys()];
+
 function script(name) {
+  // A shared home has its assets inside the page itself.
+  const inside = document.getElementById(`pack-${name}`);
+  if (inside) {
+    const s = document.createElement('script');
+    s.textContent = inside.textContent;
+    inside.remove();
+    document.head.append(s);
+    s.remove();
+    const data = window.PACK[name];
+    delete window.PACK[name];
+    return Promise.resolve(data);
+  }
   return new Promise((done, fail) => {
     const s = document.createElement('script');
     s.src = `${name}.js`;

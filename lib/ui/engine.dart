@@ -44,20 +44,23 @@ class Engine {
 
   /// Hands over the owner's pictures a plan needs, before the plan itself.
   Future<void> sendPictures(HomePlan plan) async {
-    final ids = {
-      for (final f in plan.floors) ...[
-        for (final r in f.rooms) ...[?r.walls?.photo, ?r.floor?.photo],
-        for (final i in f.furniture) ?i.photo,
-      ],
-    };
-    for (final id in ids) {
+    for (final id in picturesIn(plan)) {
       if (!_sent.add(id)) continue;
       final picture = await own.picture(id);
       if (picture == null) continue;
-      final kind = picture.length > 3 && picture[0] == 0x89 ? 'png' : 'jpeg';
-      await run('addPhoto(${jsonEncode(id)}, ${jsonEncode('data:image/$kind;base64,${base64Encode(picture)}')})');
+      await run('addPhoto(${jsonEncode(id)}, ${jsonEncode(dataUrl(picture))})');
     }
   }
+
+  /// The owner's own pictures used in a plan.
+  static Set<String> picturesIn(HomePlan plan) => {
+        for (final f in plan.floors) ...[
+          for (final r in f.rooms) ...[?r.walls?.photo, ?r.floor?.photo],
+          for (final i in f.furniture) ?i.photo,
+        ],
+      };
+
+  static String dataUrl(List<int> picture) => 'data:image/${picture.length > 3 && picture[0] == 0x89 ? 'png' : 'jpeg'};base64,${base64Encode(picture)}';
 
   static Map<String, dynamic> json(HomePlan plan, HomeStyle style) => plan.toJson()..['style'] = style.name;
 }

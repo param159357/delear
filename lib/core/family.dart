@@ -11,6 +11,7 @@ import 'dart:math' as math;
 
 import 'generator.dart' show fitness, roominess;
 import 'models.dart';
+import 'plot.dart';
 
 /// Whether two rooms share at least [least] feet of wall.
 bool touch(Room a, Room b, [double least = 3]) {
@@ -459,7 +460,7 @@ List<(String good, double weight, double value)> familyRules(Brief b, List<List<
   final out = <(String, double, double)>[];
   void rule(String good, double weight, double value) => out.add((good, weight, value));
   Room? one(List<Room> l, RoomType t) => l.where((r) => r.type == t).firstOrNull;
-  bool outer(Room r) => r.x <= x + .01 && !b.noWindowsLeft || r.right >= x + w - .01 && !b.noWindowsRight || r.y <= y + .01 || r.front >= y + d - .01;
+  bool outer(Room r) => b.outline != null ? floors.any((f) => f.contains(r) && looksOut(f, r)) : r.x <= x + .01 && !b.noWindowsLeft || r.right >= x + w - .01 && !b.noWindowsRight || r.y <= y + .01 || r.front >= y + d - .01;
   double share(Iterable<Room> l, bool Function(Room) test) => l.isEmpty ? 1 : l.where(test).length / l.length;
 
   final g = floors.first, all = [for (final f in floors) ...f];

@@ -22,6 +22,6 @@ class App {
     final prefs = await SharedPreferences.getInstance();
     final store = ProjectStore(prefs), access = Access(prefs);
     return App(store, access, OwnItems(prefs),
-        billing: services ? Billing(access) : null, cloud: services ? await Cloud.open(prefs, store, access) : null);
+        billing: services && Access.charging ? Billing(access) : null, cloud: services ? await Cloud.open(prefs, store, access) : null);
   }
 }

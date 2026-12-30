@@ -6,6 +6,7 @@ import '../core/models.dart';
 import '../data/app.dart';
 import 'compass.dart';
 import 'length_field.dart';
+import 'plot_field.dart';
 import 'results_page.dart';
 import 'theme.dart';
 
@@ -18,7 +19,7 @@ class BriefPage extends StatefulWidget {
 }
 
 class _BriefPageState extends State<BriefPage> {
-  final _width = LengthController(), _depth = LengthController();
+  final _plot = PlotController();
   final _front = LengthController(0), _back = LengthController(0), _sides = LengthController(0);
   late Unit _unit = widget.app.store.unit;
   PropertyKind _kind = PropertyKind.house;
@@ -29,7 +30,8 @@ class _BriefPageState extends State<BriefPage> {
 
   @override
   void dispose() {
-    for (final c in [_width, _depth, _front, _back, _sides]) {
+    _plot.dispose();
+    for (final c in [_front, _back, _sides]) {
       c.dispose();
     }
     super.dispose();
@@ -39,18 +41,20 @@ class _BriefPageState extends State<BriefPage> {
 
   Future<void> _create([Brief? given]) async {
     FocusScope.of(context).unfocus();
-    final w = _width.feet, d = _depth.feet;
-    if (given == null && (w == null || d == null)) {
-      setState(() => _error = 'Enter the width and depth of your property.');
+    final size = _plot.size;
+    if (given == null && size == null) {
+      setState(() => _error = _plot.problem);
       return;
     }
     final flat = _kind == PropertyKind.flat;
     final brief = given ??
         Brief(
-          width: w!, depth: d!, kind: _kind, floors: flat ? 1 : _floors, bedrooms: _beds, bathrooms: _baths,
+          width: size!.$1, depth: size.$2, outline: _plot.odd, kind: _kind, floors: flat ? 1 : _floors, bedrooms: _beds, bathrooms: _baths,
           parking: !flat && _parking, pooja: _pooja, vastu: _vastu, facing: _facing,
           openFront: flat ? 0 : _front.feet ?? 0, openBack: flat ? 0 : _back.feet ?? 0, openSides: flat ? 0 : _sides.feet ?? 0,
           sharedLeft: _left, sharedRight: _right,
+          // A front with some character to begin with; the 3D view offers others.
+          elevation: flat ? null : _floors > 1 ? 'frame' : 'fins',
         );
     setState(() {
       _busy = true;
@@ -111,31 +115,15 @@ class _BriefPageState extends State<BriefPage> {
           selected: {_kind},
           onSelectionChanged: (v) => setState(() => _kind = v.first),
         ),
-        _Heading(flat ? 'Flat size' : 'Plot size'),
-        if (_unit == Unit.ftin) ...[
-          LengthField(controller: _width, label: flat ? 'Width' : 'Width along road', unit: _unit, enabled: !_busy),
-          gap,
-          LengthField(controller: _depth, label: 'Depth', unit: _unit, enabled: !_busy),
-        ] else
-          Row(children: [size(_width, flat ? 'Width' : 'Width along road'), gap, size(_depth, 'Depth')]),
-        const SizedBox(height: 10),
-        UnitPicker(
+        _Heading(flat ? 'Flat size and shape' : 'Plot size and shape'),
+        PlotField(
+          controller: _plot,
           unit: _unit,
-          onChanged: (u) {
+          flat: flat,
+          enabled: !_busy,
+          onUnit: (u) {
             setState(() => _unit = u);
             widget.app.store.setUnit(u);
-          },
-        ),
-        ListenableBuilder(
-          listenable: Listenable.merge([_width, _depth]),
-          builder: (_, _) {
-            final w = _width.feet, d = _depth.feet;
-            if (w == null || d == null || w <= 0 || d <= 0) return const SizedBox();
-            final area = w * d;
-            return Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text('Area: ${area.round()} sq ft, ${(area / 9).round()} gaj, ${(area * .092903).round()} m²', style: const TextStyle(fontWeight: FontWeight.w600)),
-            );
           },
         ),
         if (!flat) ...[

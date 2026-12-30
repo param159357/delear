@@ -79,6 +79,20 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('furniture found by name stays above the keyboard', (t) async {
+    final plan = generateLayouts(const Brief(width: 30, depth: 40), count: 1).plans.first;
+    await show(t, (a) => EditPage(app: a, plan: plan, level: 0));
+    await t.tap(find.text('Furniture').last);
+    await t.pumpAndSettle();
+    t.view.viewInsets = const FakeViewPadding(bottom: 900);
+    await t.enterText(find.byType(TextField), 'sofa');
+    await t.pumpAndSettle();
+    final top = (2280 - 900) / 2.75;
+    expect(t.getRect(find.byType(TextField)).bottom, lessThan(top));
+    expect(t.getRect(find.text('Sofa, 3 seats')).bottom, lessThan(top));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('walls, results and colours', (t) async {
     final plans = generateLayouts(const Brief(width: 30, depth: 40, floors: 2, bedrooms: 3, bathrooms: 3, parking: true, pooja: true)).plans;
     await show(t, (a) => ResultsPage(app: a, plans: plans));

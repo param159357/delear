@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/edit.dart';
+import '../core/models.dart';
 import '../data/app.dart';
 import '../data/cutout.dart';
 import '../data/own_items.dart';
@@ -277,7 +278,7 @@ class _CapturePageState extends State<CapturePage> {
             items: [
               const DropdownMenuItem(value: -1, child: Text('My photo, standing in the room')),
               for (final (i, c) in catalogue.indexed)
-                if (c.$2 != 'art') DropdownMenuItem(value: i, child: Text('3D ${c.$1.toLowerCase()} in this colour')),
+                if (!Furniture.onWalls.contains(c.$2)) DropdownMenuItem(value: i, child: Text('3D ${c.$1.toLowerCase()} in this colour')),
             ],
             onChanged: (v) => setState(() {
               _model = v ?? -1;

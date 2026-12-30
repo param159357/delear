@@ -52,7 +52,7 @@ class _WelcomePageState extends State<WelcomePage> with SingleTickerProviderStat
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Row(children: [
                 const Expanded(child: Text('Delear', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800))),
-                IconButton(tooltip: 'Account and plan', color: Colors.white, icon: const Icon(Icons.account_circle_outlined), onPressed: widget.onAccount),
+                IconButton(tooltip: 'Account', color: Colors.white, icon: const Icon(Icons.account_circle_outlined), onPressed: widget.onAccount),
               ]),
               Expanded(
                 child: model == null
@@ -126,7 +126,7 @@ class HouseModel {
     }
     const heights = {'bed': 1.8, 'wardrobe': 6.5, 'fridge': 5.5, 'counter': 3.0, 'dining': 2.5, 'desk': 2.5, 'tv': 1.6, 'coffee': 1.3, 'bookshelf': 5.5, 'cabinet': 3.0, 'mandir': 4.5};
     for (final f in floor.furniture) {
-      if (f.type == 'art' || f.type == 'plant') continue;
+      if (f.clear || f.type == 'plant') continue;
       _all.add(_Block(_Kind.piece, f.x - f.spanX / 2, f.y - f.spanY / 2, f.x + f.spanX / 2, f.y + f.spanY / 2, 0, heights[f.type] ?? 2.2));
     }
     _sort();

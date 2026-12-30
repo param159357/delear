@@ -12,9 +12,11 @@ class _Box {
 }
 
 /// Furnishes every room, or just [only] those with these ids.
-void furnish(FloorPlan floor, {Set<String>? only}) {
+///
+/// Each [variant] above 0 favours another wall for the main pieces.
+void furnish(FloorPlan floor, {Set<String>? only, int variant = 0}) {
   for (final r in floor.rooms) {
-    if (only == null || only.contains(r.id)) _Placer(floor, r).run();
+    if (only == null || only.contains(r.id)) _Placer(floor, r, variant).run();
   }
 }
 
@@ -38,14 +40,15 @@ bool _fitsLoosely(FloorPlan floor, Furniture f, Furniture? instead) {
     if (r == null || r.type == RoomType.stair) return false;
   }
   for (final w in floor.walls) {
-    final t = w.kind == WallKind.rail ? .1 : .24;
+    final t = w.kind == WallKind.rail ? .1 : f.type == 'rug' ? .05 : .24;
     if (b.hits(w.vertical ? _Box(w.at - t, w.from, w.at + t, w.to) : _Box(w.from, w.at - t, w.to, w.at + t))) return false;
+    if (f.type == 'rug') continue;
     for (final o in w.openings.where((o) => o.walkable)) {
       final s = w.from + o.from + .2, e = w.from + o.to - .2;
       if (b.hits(w.vertical ? _Box(w.at - 1.2, s, w.at + 1.2, e) : _Box(s, w.at - 1.2, e, w.at + 1.2))) return false;
     }
   }
-  return f.type == 'art' || !floor.furniture.any((o) => !identical(o, instead) && o.type != 'art' && b.hits(_Placer._rect(o)));
+  return f.clear || !floor.furniture.any((o) => !identical(o, instead) && !o.clear && b.hits(_Placer._rect(o)));
 }
 
 /// The best free place for a new item in a room, or null when it is full.
@@ -66,12 +69,15 @@ Furniture? findPlace(FloorPlan floor, Room room, String type, double w, double d
 
 /// Takes down pictures that something now stands in front of.
 void clearPictures(FloorPlan floor, Furniture f) => floor.furniture.removeWhere(
-    (o) => o.type == 'art' && _tall.contains(f.type) && _Placer._rect(o, .3).hits(_Placer._rect(f)));
+    (o) => o.hangs && _tall.contains(f.type) && _Placer._rect(o, .3).hits(_Placer._rect(f)));
 
-const _tall = {'wardrobe', 'fridge', 'tv', 'bookshelf', 'cabinet', 'mandir', 'art'};
+const _tall = {'crockery', 'jaali', 'bunk', 'dresser', 'console', 'wardrobe', 'fridge', 'tv', 'bookshelf', 'cabinet', 'mandir', 'art'};
+
+/// The pieces that decide how a room is laid out.
+const _leading = {'tv', 'bed', 'counter', 'desk', 'mandir', 'wc'};
 
 class _Placer {
-  _Placer(this.floor, this.r) {
+  _Placer(this.floor, this.r, [this.variant = 0]) {
     inner = _Box(r.x + .4, r.y + .4, r.right - .4, r.front - .4);
     for (final w in floor.walls) {
       if (w.a != r.id && w.b != r.id) continue;
@@ -99,12 +105,13 @@ class _Placer {
 
   factory _Placer._around(FloorPlan floor, Room r, Furniture? except) {
     final p = _Placer(floor, r);
-    p.placed.addAll([for (final o in floor.furniture) if (!identical(o, except) && o.type != 'art') _rect(o)]);
+    p.placed.addAll([for (final o in floor.furniture) if (!identical(o, except) && !o.clear) _rect(o)]);
     return p;
   }
 
   final FloorPlan floor;
   final Room r;
+  final int variant;
   late final _Box inner;
   final blocked = <_Box>[];
   final placed = <_Box>[];
@@ -164,6 +171,7 @@ class _Placer {
         // Prefer looking down the longer side of the room.
         cost += (alongX ? r.d : r.w) >= (alongX ? r.w : r.d) ? 0 : .6;
         if (front > 0 && (alongX ? r.d : r.w) - d < front) cost += 3;
+        if (variant > 0 && _leading.contains(type) && t == variant % 4) cost -= 2;
         if (cost < bestCost - 1e-9) {
           bestCost = cost;
           best = f;
